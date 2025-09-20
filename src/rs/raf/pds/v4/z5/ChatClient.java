@@ -1,0 +1,341 @@
+package rs.raf.pds.v4.z5;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import com.esotericsoftware.kryonet.Client;
+import com.esotericsoftware.kryonet.Connection;
+import com.esotericsoftware.kryonet.Listener;
+import com.esotericsoftware.kryonet.rmi.ObjectSpace;
+
+import rs.raf.pds.v4.z5.messages.ChatMessage;
+import rs.raf.pds.v4.z5.messages.InfoMessage;
+import rs.raf.pds.v4.z5.messages.KryoUtil;
+import rs.raf.pds.v4.z5.messages.ListUsers;
+import rs.raf.pds.v4.z5.messages.Login;
+import rs.raf.pds.v4.z5.messages.MessageRecord;
+import rs.raf.pds.v4.z5.messages.MulticastMessage;
+import rs.raf.pds.v4.z5.messages.PrivateMessage;
+import rs.raf.pds.v4.z5.messages.RoomChatMessage;
+import rs.raf.pds.v4.z5.messages.WhoRequest;
+import rs.raf.pds.v4.z5.rpc.ChatRoomService;
+
+public class ChatClient implements Runnable{
+
+	public static int DEFAULT_CLIENT_READ_BUFFER_SIZE = 1000000;
+	public static int DEFAULT_CLIENT_WRITE_BUFFER_SIZE = 1000000;
+	
+	private volatile Thread thread = null;
+	volatile boolean running = false;
+	
+	final Client client;
+	final String hostName;
+	final int portNumber;
+	final String userName;
+
+	private ChatRoomService chatRoomRpc;
+	private final Map<String, Long> oldestShownPerRoom = new HashMap<>();
+	
+	public ChatClient(String hostName, int portNumber, String userName) {
+		this.client = new Client(DEFAULT_CLIENT_WRITE_BUFFER_SIZE, DEFAULT_CLIENT_READ_BUFFER_SIZE);
+		this.hostName = hostName;
+		this.portNumber = portNumber;
+		this.userName = userName;
+		KryoUtil.registerKryoClasses(client.getKryo());
+		registerListener();
+	}
+
+	private void registerListener() {
+		client.addListener(new Listener() {
+			@Override
+			public void connected (Connection connection) {
+				chatRoomRpc = ObjectSpace.getRemoteObject(client, ChatRoomService.OBJECT_ID, ChatRoomService.class);
+				client.sendTCP(new Login(userName));
+			}
+			
+			@Override
+			public void received (Connection connection, Object object) {
+				if (object instanceof ChatMessage) {
+					ChatMessage chatMessage = (ChatMessage)object;
+					showChatMessage(chatMessage);
+					return;
+				}
+				if (object instanceof PrivateMessage) {
+					PrivateMessage pm = (PrivateMessage) object;
+					showPrivateMessage(pm);
+					return;
+				}
+				if (object instanceof MulticastMessage) {
+					MulticastMessage mm = (MulticastMessage) object;
+					showMulticastMessage(mm);
+					return;
+				}
+				if (object instanceof RoomChatMessage) {
+					RoomChatMessage rm = (RoomChatMessage) object;
+					showRoomMessage(rm);
+					return;
+				}
+				if (object instanceof ListUsers) {
+					ListUsers listUsers = (ListUsers)object;
+					showOnlineUsers(listUsers.getUsers());
+					return;
+				}
+				if (object instanceof InfoMessage) {
+					InfoMessage message = (InfoMessage)object;
+					showMessage("Server:"+message.getTxt());
+					return;
+				}
+			}
+			
+			@Override
+			public void disconnected(Connection connection) {
+				showMessage("Disconnected from server.");
+			}
+		});
+	}
+
+	private void showChatMessage(ChatMessage chatMessage) {
+		System.out.println(chatMessage.getUser()+":"+chatMessage.getTxt());
+	}
+
+	private void showPrivateMessage(PrivateMessage pm) {
+		if (userName.equals(pm.getTo())) {
+			System.out.println("[PM] " + pm.getFrom() + " -> you: " + pm.getTxt());
+		} else if (userName.equals(pm.getFrom())) {
+			System.out.println("[PM to " + pm.getTo() + "] " + pm.getTxt());
+		}
+	}
+
+	private void showMulticastMessage(MulticastMessage mm) {
+		boolean iAmRecipient = mm.getTo() != null && mm.getTo().contains(userName);
+		if (iAmRecipient) {
+			System.out.println("[MC] " + mm.getFrom() + " -> group: " + mm.getTxt());
+		} else if (userName.equals(mm.getFrom())) {
+			String targets = String.join(",", mm.getTo());
+			System.out.println("[MC to " + targets + "] " + mm.getTxt());
+		}
+	}
+
+	private void showRoomMessage(RoomChatMessage rm) {
+		System.out.println("[#" + rm.getRoom() + "] " + rm.getFrom() + ": " + rm.getTxt());
+		oldestShownPerRoom.merge(rm.getRoom(), rm.getId(), Math::min);
+	}
+
+	private void showMessage(String txt) {
+		System.out.println(txt);
+	}
+
+	private void showOnlineUsers(String[] users) {
+		System.out.print("Server:");
+		for (int i=0; i<users.length; i++) {
+			String user = users[i];
+			System.out.print(user);
+			System.out.printf((i==users.length-1?"\n":", "));
+		}
+	}
+
+	public void start() throws IOException {
+		client.start();
+		connect();
+		if (thread == null) {
+			thread = new Thread(this);
+			thread.start();
+		}
+	}
+
+	public void stop() {
+		Thread stopThread = thread;
+		thread = null;
+		running = false;
+		if (stopThread != null)
+			stopThread.interrupt();
+		client.close();
+	}
+	
+	public void connect() throws IOException {
+		client.connect(10000, hostName, portNumber);
+	}
+
+	@Override
+	public void run() {
+		try (BufferedReader stdIn = new BufferedReader(new InputStreamReader(System.in))) {
+			String userInput;
+			running = true;
+			
+			while (running) {
+				userInput = stdIn.readLine();
+				if (userInput == null || "BYE".equalsIgnoreCase(userInput)) {
+					running = false;
+				}
+				else if ("WHO".equalsIgnoreCase(userInput)){
+					client.sendTCP(new WhoRequest());
+				}
+				else if (userInput.startsWith("@")) {
+					int sp = userInput.indexOf(' ');
+					if (sp <= 1 || sp == userInput.length()-1) {
+						showMessage("Format: @korisnik poruka ili @u1,@u2 poruka");
+					} else {
+						String header = userInput.substring(1, sp).trim();
+						String text = userInput.substring(sp+1);
+						if (header.contains(",")) {
+							List<String> to = Arrays.stream(header.split(","))
+								.map(String::trim)
+								.filter(s -> !s.isEmpty())
+								.collect(Collectors.toList());
+							if (to.isEmpty()) {
+								showMessage("Greška: prazna lista primaoca.");
+							} else {
+								MulticastMessage mm = new MulticastMessage(userName, to, text);
+								client.sendTCP(mm);
+							}
+						} else {
+							PrivateMessage pm = new PrivateMessage(userName, header, text);
+							client.sendTCP(pm);
+						}
+					}
+				}
+				else if (userInput.startsWith("#")) {
+					int sp = userInput.indexOf(' ');
+					if (sp <= 1 || sp == userInput.length()-1) {
+						showMessage("Format: #room tekst");
+					} else {
+						String room = userInput.substring(1, sp).trim();
+						String text = userInput.substring(sp+1);
+						client.sendTCP(new RoomChatMessage(room, userName, text));
+					}
+				}
+				else if (userInput.startsWith("/rooms")) {
+					if (chatRoomRpc == null) { showMessage("RPC not ready."); continue; }
+					List<String> rooms = chatRoomRpc.listRooms();
+					if (rooms.isEmpty()) {
+						showMessage("Nema soba.");
+					} else {
+						showMessage("Sobe: " + String.join(", ", rooms));
+					}
+				}
+				else if (userInput.startsWith("/room ")) {
+					if (!client.isConnected()) { showMessage("Nisi konektovan na server."); continue; }
+					if (chatRoomRpc == null) { showMessage("RPC not ready."); continue; }
+					handleRoomCommand(userInput.substring(6).trim());
+				}
+				else {
+					ChatMessage message = new ChatMessage(userName, userInput);
+					client.sendTCP(message);
+				}
+		   }
+		} catch (IOException e) {
+			e.printStackTrace();
+		} finally {
+			running = false;
+			System.out.println("CLIENT SE DISCONNECTUJE");
+			client.close();
+		}
+	}
+
+	private void handleRoomCommand(String arg) {
+		try {
+			if (arg.startsWith("create ")) {
+				String name = arg.substring("create ".length()).trim();
+				// PROMENA: prosledi i username da kreator postane član
+				chatRoomRpc.createRoom(name, userName);
+				showMessage("Kreirana soba #" + name + " (auto-join)");
+				return;
+			}
+			if (arg.startsWith("join ")) {
+				String name = arg.substring("join ".length()).trim();
+				List<MessageRecord> last = chatRoomRpc.joinRoom(name, userName, 10);
+				printHistory(name, last);
+				return;
+			}
+			if (arg.startsWith("invite ")) {
+				String rest = arg.substring("invite ".length()).trim();
+				int sp = rest.indexOf(' ');
+				if (sp <= 0) { showMessage("Format: /room invite <room> user1,user2"); return; }
+				String room = rest.substring(0, sp).trim();
+				String usersStr = rest.substring(sp+1).trim();
+				List<String> users = Arrays.stream(usersStr.split(","))
+						.map(String::trim)
+						.filter(s -> !s.isEmpty())
+						.map(s -> s.startsWith("@") ? s.substring(1) : s)
+						.collect(Collectors.toList());
+				chatRoomRpc.invite(room, users, userName);
+				showMessage("Invite poslati: " + String.join(", ", users));
+				return;
+			}
+			if (arg.startsWith("more ")) {
+				String rest = arg.substring("more ".length()).trim();
+				String[] parts = rest.split("\\s+");
+				if (parts.length < 1) { showMessage("Format: /room more <room> [n]"); return; }
+				String room = parts[0];
+				int n = 10;
+				if (parts.length >= 2) {
+					try { n = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) {}
+				}
+				Long before = oldestShownPerRoom.get(room);
+				if (before == null) before = Long.MAX_VALUE;
+				List<MessageRecord> older = chatRoomRpc.fetchBefore(room, before, n);
+				if (older.isEmpty()) {
+					showMessage("Nema starijih poruka za #" + room);
+				} else {
+					printHistory(room, older);
+				}
+				return;
+			}
+			if (arg.startsWith("last ")) {
+				String rest = arg.substring("last ".length()).trim();
+				String[] parts = rest.split("\\s+");
+				if (parts.length < 1) { showMessage("Format: /room last <room> [n]"); return; }
+				String room = parts[0];
+				int n = 10;
+				if (parts.length >= 2) {
+					try { n = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) {}
+				}
+				List<MessageRecord> last = chatRoomRpc.fetchBefore(room, Long.MAX_VALUE, n);
+				printHistory(room, last);
+				return;
+			}
+			showMessage("Nepoznata komanda. Dostupno: create|join|invite|more|last");
+		} catch (Exception e) {
+			showMessage("RPC error: " + e.getMessage());
+			e.printStackTrace();
+		}
+	}
+
+	private void printHistory(String room, List<MessageRecord> list) {
+		if (list == null || list.isEmpty()) {
+			showMessage("Nema poruka za #" + room);
+			return;
+		}
+		long minId = Long.MAX_VALUE;
+		for (MessageRecord mr : list) {
+			System.out.println("[#" + room + "] " + mr.getFrom() + ": " + mr.getText() + " (id=" + mr.getId() + ")");
+			if (mr.getId() < minId) minId = mr.getId();
+		}
+		if (minId != Long.MAX_VALUE) oldestShownPerRoom.put(room, minId);
+	}
+
+	public static void main(String[] args) {
+		if (args.length != 3) {
+            System.err.println("Usage: java -cp \"bin;lib\\kryonet-2.21-all.jar\" rs.raf.pds.v4.z5.ChatClient <host> <port> <username>");
+            System.out.println("Recommended port number is 54555");
+            System.exit(1);
+        }
+        String hostName = args[0];
+        int portNumber = Integer.parseInt(args[1]);
+        String userName = args[2];
+        try{
+        	ChatClient chatClient = new ChatClient(hostName, portNumber, userName);
+        	chatClient.start();
+        }catch(IOException e) {
+        	e.printStackTrace();
+        	System.err.println("Error:"+e.getMessage());
+        	System.exit(-1);
+        }
+	}
+}
