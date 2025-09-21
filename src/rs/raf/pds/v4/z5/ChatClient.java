@@ -242,7 +242,6 @@ public class ChatClient implements Runnable{
 		try {
 			if (arg.startsWith("create ")) {
 				String name = arg.substring("create ".length()).trim();
-				// PROMENA: prosledi i username da kreator postane član
 				chatRoomRpc.createRoom(name, userName);
 				showMessage("Kreirana soba #" + name + " (auto-join)");
 				return;
@@ -250,7 +249,12 @@ public class ChatClient implements Runnable{
 			if (arg.startsWith("join ")) {
 				String name = arg.substring("join ".length()).trim();
 				List<MessageRecord> last = chatRoomRpc.joinRoom(name, userName, 10);
-				printHistory(name, last);
+
+				// Ako join NIJE uspeo (server vratio null), ne prikazuj ništa dodatno.
+				// Ako je uspeo, prikaži istoriju (printHistory će sam ispisati "Nema poruka..." ako je prazno).
+				if (last != null) {
+					printHistory(name, last);
+				}
 				return;
 			}
 			if (arg.startsWith("invite ")) {
@@ -280,7 +284,7 @@ public class ChatClient implements Runnable{
 				Long before = oldestShownPerRoom.get(room);
 				if (before == null) before = Long.MAX_VALUE;
 				List<MessageRecord> older = chatRoomRpc.fetchBefore(room, before, n);
-				if (older.isEmpty()) {
+				if (older == null || older.isEmpty()) {
 					showMessage("Nema starijih poruka za #" + room);
 				} else {
 					printHistory(room, older);
@@ -297,7 +301,11 @@ public class ChatClient implements Runnable{
 					try { n = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) {}
 				}
 				List<MessageRecord> last = chatRoomRpc.fetchBefore(room, Long.MAX_VALUE, n);
-				printHistory(room, last);
+				if (last == null || last.isEmpty()) {
+					showMessage("Nema poruka u #" + room);
+				} else {
+					printHistory(room, last);
+				}
 				return;
 			}
 			showMessage("Nepoznata komanda. Dostupno: create|join|invite|more|last");

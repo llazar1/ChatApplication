@@ -35,24 +35,22 @@ class ChatRoomServiceImpl implements ChatRoomService {
     public List<MessageRecord> joinRoom(String room, String username, int lastN) {
         Room r = server.rooms.get(room);
         if (r == null) {
-            // soba ne postoji
             Connection c = server.userConnectionMap.get(username);
             if (c != null) c.sendTCP(new InfoMessage("Room #" + room + " does not exist."));
             System.out.println("[RPC] joinRoom denied (no room) room=" + room + " user=" + username);
-            return new ArrayList<>();
+            return null; // join NIJE uspešan
         }
         synchronized (r) {
             if (r.isOwner(username) || r.isInvited(username) || r.isMember(username)) {
                 r.addMember(username);
-                List<MessageRecord> out = r.lastN(lastN);
+                List<MessageRecord> out = r.lastN(lastN); // može biti prazno
                 System.out.println("[RPC] joinRoom OK room=" + room + " user=" + username + " -> " + out.size());
-                return out;
+                return out; // join USPEO
             } else {
-                // nije pozvan
                 Connection c = server.userConnectionMap.get(username);
                 if (c != null) c.sendTCP(new InfoMessage("You are not invited to #" + room + ". Wait for an invite from the owner."));
                 System.out.println("[RPC] joinRoom denied (not invited) room=" + room + " user=" + username);
-                return new ArrayList<>();
+                return null; // join NIJE uspešan
             }
         }
     }
@@ -86,10 +84,9 @@ class ChatRoomServiceImpl implements ChatRoomService {
                 System.out.println("[RPC] invite denied (not owner) room=" + room + " inviter=" + inviter);
                 return;
             }
-            // snimi pozivnice i obavesti online korisnike
             for (String u : users) {
                 String uname = (u != null && u.startsWith("@")) ? u.substring(1) : u;
-                if (r.isMember(uname)) continue; // već član
+                if (r.isMember(uname)) continue;
                 r.invite(uname);
                 Connection c = server.userConnectionMap.get(uname);
                 if (c != null && c.isConnected()) {
