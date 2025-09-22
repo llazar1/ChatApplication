@@ -6,15 +6,21 @@ public class MessageRecord {
     private String from;
     private String text;
     private long timestamp;
+    private ReplyMeta reply; // NOVO
 
     public MessageRecord() { }
 
     public MessageRecord(long id, String room, String from, String text, long timestamp) {
+        this(id, room, from, text, timestamp, null);
+    }
+
+    public MessageRecord(long id, String room, String from, String text, long timestamp, ReplyMeta reply) {
         this.id = id;
         this.room = room;
         this.from = from;
         this.text = text;
         this.timestamp = timestamp;
+        this.reply = reply;
     }
 
     public long getId() { return id; }
@@ -22,4 +28,5 @@ public class MessageRecord {
     public String getFrom() { return from; }
     public String getText() { return text; }
     public long getTimestamp() { return timestamp; }
+    public ReplyMeta getReply() { return reply; }
 }

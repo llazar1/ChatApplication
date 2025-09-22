@@ -6,6 +6,7 @@ public class RoomChatMessage {
     private String txt;
     private long id;
     private long timestamp;
+    private ReplyMeta reply; // NOVO
 
     public RoomChatMessage() { }
 
@@ -21,7 +22,9 @@ public class RoomChatMessage {
     public String getTxt() { return txt; }
     public long getId() { return id; }
     public long getTimestamp() { return timestamp; }
+    public ReplyMeta getReply() { return reply; }
 
     public void setId(long id) { this.id = id; }
     public void setTimestamp(long timestamp) { this.timestamp = timestamp; }
+    public void setReply(ReplyMeta reply) { this.reply = reply; }
 }

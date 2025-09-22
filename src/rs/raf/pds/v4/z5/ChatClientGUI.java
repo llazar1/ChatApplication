@@ -7,11 +7,16 @@ import java.awt.EventQueue;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.awt.Point;
 import java.io.IOException;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.swing.*;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.Utilities;
 
 import com.esotericsoftware.kryonet.Client;
 import com.esotericsoftware.kryonet.Connection;
@@ -26,6 +31,8 @@ import rs.raf.pds.v4.z5.messages.Login;
 import rs.raf.pds.v4.z5.messages.MessageRecord;
 import rs.raf.pds.v4.z5.messages.MulticastMessage;
 import rs.raf.pds.v4.z5.messages.PrivateMessage;
+import rs.raf.pds.v4.z5.messages.ReplyMeta;
+import rs.raf.pds.v4.z5.messages.ReplyScope;
 import rs.raf.pds.v4.z5.messages.RoomChatMessage;
 import rs.raf.pds.v4.z5.messages.WhoRequest;
 import rs.raf.pds.v4.z5.rpc.ChatRoomService;
@@ -75,6 +82,12 @@ public class ChatClientGUI extends JFrame {
     private final JTextField mcToField = new JTextField();       // Multicast (comma-separated)
     private final JTextField roomSendField = new JTextField();   // Room (for sending messages)
 
+    // Reply bar
+    private final JPanel replyBar = new JPanel(new BorderLayout(6, 6));
+    private final JLabel replyLabel = new JLabel();
+    private final JButton cancelReplyBtn = new JButton("x");
+    private ReplyContext replyContext = null;
+
     // Networking
     private Client client;
     private ChatRoomService chatRoomRpc;
@@ -84,10 +97,13 @@ public class ChatClientGUI extends JFrame {
     private static final String TAB_ALL = "ALL";
     private static final String TAB_PUBLIC = "PUBLIC";
 
+    // Regex (id=123) na kraju linije
+    private static final Pattern ID_AT_END = Pattern.compile("\\(id=(\\d+)\\)\\s*$");
+
     public ChatClientGUI() {
         super("Chat Client GUI");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setMinimumSize(new Dimension(1100, 740));
+        setMinimumSize(new Dimension(1100, 780));
         buildUI();
         wireActions();
         setLocationRelativeTo(null);
@@ -106,7 +122,6 @@ public class ChatClientGUI extends JFrame {
         return "PM @" + other;
     }
     private String mcKey(Collection<String> users) {
-        // Normalizuj listu korisnika da ključ bude stabilan
         List<String> sorted = new ArrayList<>(users);
         sorted.replaceAll(String::trim);
         sorted.removeIf(String::isEmpty);
@@ -144,7 +159,7 @@ public class ChatClientGUI extends JFrame {
         JPanel right = new JPanel(new BorderLayout(4, 4));
         right.add(new JLabel("Online users"), BorderLayout.NORTH);
         right.add(new JScrollPane(onlineList), BorderLayout.CENTER);
-        right.setPreferredSize(new Dimension(220, 480));
+        right.setPreferredSize(new Dimension(220, 520));
 
         // Komande: WHO, /rooms
         JPanel cmds1 = new JPanel(new GridBagLayout());
@@ -225,30 +240,39 @@ public class ChatClientGUI extends JFrame {
         modePanel.add(modeHeader, BorderLayout.NORTH);
         modePanel.add(modeCardPanel, BorderLayout.CENTER);
 
+        // Reply bar
+        replyBar.add(new JLabel("Replying to: "), BorderLayout.WEST);
+        replyBar.add(replyLabel, BorderLayout.CENTER);
+        replyBar.add(cancelReplyBtn, BorderLayout.EAST);
+        replyBar.setVisible(false);
+
         // Tabovi: inicijalni "All" i "Public"
         logArea.setEditable(false);
         tabAreas.put(TAB_ALL, logArea);
         chatsTabbed.addTab("All", new JScrollPane(logArea));
+        attachReplyPopup(logArea, TAB_ALL, "All");
 
         JTextArea publicArea = new JTextArea(); publicArea.setEditable(false);
         tabAreas.put(TAB_PUBLIC, publicArea);
         chatsTabbed.addTab("Public", new JScrollPane(publicArea));
+        attachReplyPopup(publicArea, TAB_PUBLIC, "Public");
 
         // Sredina: tabs + online users desno
         JPanel mid = new JPanel(new BorderLayout(4, 4));
         mid.add(chatsTabbed, BorderLayout.CENTER);
         mid.add(right, BorderLayout.EAST);
 
-        // Bottom: mode panel + input + send
+        // Bottom: mode panel + reply bar + input + send
         JPanel bottom = new JPanel(new BorderLayout(6, 6));
         bottom.add(modePanel, BorderLayout.NORTH);
+        bottom.add(replyBar, BorderLayout.CENTER);
 
         JPanel inputRow = new JPanel(new BorderLayout(6, 6));
         inputRow.add(new JLabel("Message:"), BorderLayout.WEST);
         inputRow.add(inputField, BorderLayout.CENTER);
         inputRow.add(sendBtn, BorderLayout.EAST);
 
-        bottom.add(inputRow, BorderLayout.CENTER);
+        bottom.add(inputRow, BorderLayout.SOUTH);
 
         JPanel left = new JPanel(new BorderLayout(4, 4));
         left.add(cmds1, BorderLayout.NORTH);
@@ -354,6 +378,8 @@ public class ChatClientGUI extends JFrame {
                 mcToField.setText(inside);
             }
         });
+
+        cancelReplyBtn.addActionListener(e -> clearReplyContext());
     }
 
     private void connect() {
@@ -399,7 +425,6 @@ public class ChatClientGUI extends JFrame {
         client.addListener(new Listener() {
             @Override
             public void connected(Connection connection) {
-                // RMI proxy i login
                 chatRoomRpc = ObjectSpace.getRemoteObject(client, ChatRoomService.OBJECT_ID, ChatRoomService.class);
                 client.sendTCP(new Login(userField.getText().trim()));
                 EventQueue.invokeLater(() -> connectBtn.setEnabled(false));
@@ -414,14 +439,14 @@ public class ChatClientGUI extends JFrame {
                 }
                 if (object instanceof ChatMessage) {
                     ChatMessage m = (ChatMessage) object;
-                    String me = userField.getText().trim();
-                    if (me.equals(m.getUser())) {
-                        // Već lokalno ispisano (da izbegnemo duplikat u Public kod pošiljaoca)
-                        return;
+                    String line;
+                    if (m.getReply() != null) {
+                        line = "↪︎ [" + m.getUser() + "] " + m.getTxt();
+                    } else {
+                        line = "[" + m.getUser() + "] " + m.getTxt();
                     }
-                    String line = m.getUser() + ":" + m.getTxt();
-                    appendToTab(TAB_ALL, "All", line);
-                    appendToTab(TAB_PUBLIC, "Public", line);
+                    appendWithReply(TAB_ALL, "All", m.getReply(), line);
+                    appendWithReply(TAB_PUBLIC, "Public", m.getReply(), line);
                     return;
                 }
                 if (object instanceof PrivateMessage) {
@@ -431,42 +456,79 @@ public class ChatClientGUI extends JFrame {
                     String other = incoming ? pm.getFrom() : pm.getTo();
                     String key = pmKey(other);
                     String title = pmTitle(other);
-                    String line = incoming
-                            ? "[PM] " + pm.getFrom() + " -> you: " + pm.getTxt()
-                            : "[PM to " + pm.getTo() + "] " + pm.getTxt();
-                    appendToTab(TAB_ALL, "All", line);
-                    appendToTab(key, title, line);
+
+                    String line;
+                    if (pm.getReply() != null) {
+                        line = "↪︎ [" + pm.getFrom() + "] " + pm.getTxt();
+                    } else {
+                        line = "[" + pm.getFrom() + "] " + pm.getTxt();
+                    }
+                    appendWithReply(TAB_ALL, "All", pm.getReply(), line);
+                    ensureTab(key, title);
+                    appendWithReply(key, title, pm.getReply(), line);
                     return;
                 }
                 if (object instanceof MulticastMessage) {
                     MulticastMessage mm = (MulticastMessage) object;
                     String me = userField.getText().trim();
                     boolean iAmRecipient = mm.getTo() != null && mm.getTo().contains(me);
-                    String line;
+
+                    String lineAll;
                     if (iAmRecipient) {
-                        line = "[MC] " + mm.getFrom() + " -> group: " + mm.getTxt();
+                        lineAll = "[MC] " + mm.getFrom() + " -> group: " + mm.getTxt();
                     } else if (me.equals(mm.getFrom())) {
-                        String targets = String.join(",", mm.getTo());
-                        line = "[MC to " + targets + "] " + mm.getTxt();
+                        String targets = (mm.getTo() == null ? "" : String.join(",", mm.getTo()));
+                        lineAll = "[MC to " + targets + "] " + mm.getTxt();
                     } else {
                         String targets = (mm.getTo() == null ? "" : String.join(",", mm.getTo()));
-                        line = "[MC " + mm.getFrom() + " -> " + targets + "] " + mm.getTxt();
+                        lineAll = "[MC " + mm.getFrom() + " -> " + targets + "] " + mm.getTxt();
                     }
-                    Collection<String> group = (mm.getTo() == null ? Collections.emptyList() : mm.getTo());
-                    String key = mcKey(group);
-                    String title = mcTitle(group);
-                    appendToTab(TAB_ALL, "All", line);
-                    appendToTab(key, title, line);
+                    appendWithReply(TAB_ALL, "All", mm.getReply(), lineAll);
+
+                    if (iAmRecipient) {
+                        String other = mm.getFrom();
+                        String key = pmKey(other);
+                        String title = pmTitle(other);
+                        String line;
+                        if (mm.getReply() != null) {
+                            line = "↪︎ [" + mm.getFrom() + "] " + mm.getTxt();
+                        } else {
+                            line = "[" + mm.getFrom() + "] " + mm.getTxt();
+                        }
+                        ensureTab(key, title);
+                        appendWithReply(key, title, mm.getReply(), line);
+                    } else if (me.equals(mm.getFrom())) {
+                        if (mm.getTo() != null) {
+                            for (String user : mm.getTo()) {
+                                String key = pmKey(user);
+                                String title = pmTitle(user);
+                                String line;
+                                if (mm.getReply() != null) {
+                                    line = "↪︎ [" + mm.getFrom() + "] " + mm.getTxt();
+                                } else {
+                                    line = "[" + mm.getFrom() + "] " + mm.getTxt();
+                                }
+                                ensureTab(key, title);
+                                appendWithReply(key, title, mm.getReply(), line);
+                            }
+                        }
+                    }
                     return;
                 }
                 if (object instanceof RoomChatMessage) {
                     RoomChatMessage rm = (RoomChatMessage) object;
-                    String line = "[#" + rm.getRoom() + "] " + rm.getFrom() + ": " + rm.getTxt();
+                    String line;
+                    if (rm.getReply() != null) {
+                        line = "↪︎ [" + rm.getFrom() + "] " + rm.getTxt();
+                    } else {
+                        line = "[" + rm.getFrom() + "] " + rm.getTxt();
+                    }
                     oldestShownPerRoom.merge(rm.getRoom(), rm.getId(), Math::min);
                     String key = roomKey(rm.getRoom());
                     String title = roomTitle(rm.getRoom());
-                    appendToTab(TAB_ALL, "All", line);
-                    appendToTab(key, title, line);
+                    appendWithReply(TAB_ALL, "All", rm.getReply(), line);
+                    ensureTab(key, title);
+                    appendWithReply(key, title, rm.getReply(), line);
                     return;
                 }
                 if (object instanceof ListUsers) {
@@ -492,14 +554,12 @@ public class ChatClientGUI extends JFrame {
         String text = inputField.getText().trim();
         if (text.isEmpty()) return;
 
-        // Dozvoli komande i dalje kroz isto polje (prioritet)
         if (text.equalsIgnoreCase("WHO")) {
             client.sendTCP(new WhoRequest());
             inputField.setText("");
             return;
         }
         if (text.startsWith("/")) {
-            // Prosledi na parser komandi
             try {
                 if (!ensureRpc()) return;
                 if (text.startsWith("/rooms")) {
@@ -518,15 +578,24 @@ public class ChatClientGUI extends JFrame {
             return;
         }
 
-        // Inače, šalji po izabranom “Message mode”
         String me = userField.getText().trim();
         String mode = (String) modeCombo.getSelectedItem();
         try {
             if ("Public".equals(mode)) {
-                client.sendTCP(new ChatMessage(me, text));
-                String line = me + ":" + text;
-                appendToTab(TAB_PUBLIC, "Public", line);
-                appendToTab(TAB_ALL, "All", line);
+                ChatMessage msg = new ChatMessage(me, text);
+                ReplyMeta meta = buildReplyMetaForSend(ReplyScope.PUBLIC, null, null);
+                if (meta != null) msg.setReply(meta);
+                client.sendTCP(msg);
+
+                String line;
+                if (meta != null) {
+                    line = "↪︎ [" + me + "] " + text;
+                } else {
+                    line = "[" + me + "] " + text;
+                }
+                appendWithReply(TAB_PUBLIC, "Public", meta, line);
+                appendWithReply(TAB_ALL, "All", meta, line);
+                clearReplyContext();
             } else if ("Private".equals(mode)) {
                 String to = pmToField.getText().trim();
                 if (to.isEmpty()) {
@@ -539,7 +608,11 @@ public class ChatClientGUI extends JFrame {
                     }
                 }
                 if (to.isEmpty()) { appendLine("Unesi primaoca (To user)."); return; }
-                client.sendTCP(new PrivateMessage(me, to, text));
+                PrivateMessage pm = new PrivateMessage(me, to, text);
+                ReplyMeta meta = buildReplyMetaForSend(ReplyScope.PM, null, null);
+                if (meta != null) pm.setReply(meta);
+                client.sendTCP(pm);
+                clearReplyContext();
             } else if ("Multicast".equals(mode)) {
                 String usersStr = mcToField.getText().trim();
                 if (usersStr.isEmpty()) {
@@ -555,7 +628,11 @@ public class ChatClientGUI extends JFrame {
                 List<String> to = Arrays.stream(usersStr.split(","))
                         .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
                 if (to.isEmpty()) { appendLine("Lista primaoca je prazna."); return; }
-                client.sendTCP(new MulticastMessage(me, to, text));
+                MulticastMessage mm = new MulticastMessage(me, to, text);
+                ReplyMeta meta = buildReplyMetaForSend(ReplyScope.MC, null, null);
+                if (meta != null) mm.setReply(meta);
+                client.sendTCP(mm);
+                clearReplyContext();
             } else if ("Room".equals(mode)) {
                 String room = roomSendField.getText().trim();
                 if (room.isEmpty()) {
@@ -568,9 +645,14 @@ public class ChatClientGUI extends JFrame {
                     }
                 }
                 if (room.isEmpty()) { appendLine("Unesi naziv sobe (Room)."); return; }
-                client.sendTCP(new RoomChatMessage(room, me, text));
+                RoomChatMessage rcm = new RoomChatMessage(room, me, text);
+                ReplyMeta meta = buildReplyMetaForSend(ReplyScope.ROOM, room, null);
+                if (meta != null) rcm.setReply(meta);
+                client.sendTCP(rcm);
+                clearReplyContext();
             } else {
-                client.sendTCP(new ChatMessage(me, text));
+                ChatMessage msg = new ChatMessage(me, text);
+                client.sendTCP(msg);
             }
         } catch (Exception ex) {
             appendError("Send error: " + ex.getMessage());
@@ -688,8 +770,17 @@ public class ChatClientGUI extends JFrame {
         if (list == null || list.isEmpty()) return;
         long minId = Long.MAX_VALUE;
         for (MessageRecord mr : list) {
-            String line = "[#" + room + "] " + mr.getFrom() + ": " + mr.getText() + " (id=" + mr.getId() + ")";
-            appendToRoom(room, line);
+            if (mr.getReply() != null) {
+                String prefix = formatReplyPrefix(mr.getReply());
+                if (prefix != null && !prefix.isEmpty()) {
+                    appendToRoom(room, prefix);
+                }
+                String line = "↪︎ [" + mr.getFrom() + "] " + mr.getText();
+                appendToRoom(room, line);
+            } else {
+                String line = "[" + mr.getFrom() + "] " + mr.getText();
+                appendToRoom(room, line);
+            }
             if (mr.getId() < minId) minId = mr.getId();
         }
         if (minId != Long.MAX_VALUE) oldestShownPerRoom.put(room, minId);
@@ -742,6 +833,39 @@ public class ChatClientGUI extends JFrame {
         });
     }
 
+    private void appendWithReply(String key, String title, ReplyMeta reply, String line) {
+        EventQueue.invokeLater(() -> {
+            JTextArea area = ensureTab(key, title);
+            if (reply != null) {
+                String prefix = formatReplyPrefix(reply);
+                if (prefix != null && !prefix.isEmpty()) {
+                    area.append(prefix + "\n");
+                }
+            }
+            area.append(line + "\n");
+            area.setCaretPosition(area.getDocument().getLength());
+        });
+    }
+
+    private String formatReplyPrefix(ReplyMeta r) {
+        if (r == null) return null;
+        String ex = r.getOriginalExcerpt() != null ? r.getOriginalExcerpt() : "";
+        String from = r.getOriginalFrom();
+        switch (r.getScope()) {
+            case ROOM:
+            case PM:
+            case MC:
+            case PUBLIC:
+                if (ex.isEmpty()) return "";
+                if (from == null || from.trim().isEmpty())
+                    return "Reply to: " + ex;
+                else
+                    return "Reply to: [" + from + "] " + ex;
+            default:
+                return "";
+        }
+    }
+
     private JTextArea ensureTab(String key, String title) {
         JTextArea area = tabAreas.get(key);
         if (area != null) return area;
@@ -749,7 +873,153 @@ public class ChatClientGUI extends JFrame {
         area.setEditable(false);
         tabAreas.put(key, area);
         chatsTabbed.addTab(title, new JScrollPane(area));
+        attachReplyPopup(area, key, title);
         return area;
+    }
+
+    // Reply helpers
+
+    private static class ReplyContext {
+        ReplyScope scope;
+        String room;      // za ROOM
+        Long replyToId;   // za ROOM (može biti null ako ga nismo uhvatili)
+        String excerpt;   // kratak izvod
+
+        String displayTitle; // za reply bar
+
+        ReplyContext(ReplyScope scope, String room, Long replyToId, String excerpt, String displayTitle) {
+            this.scope = scope; this.room = room; this.replyToId = replyToId; this.excerpt = excerpt; this.displayTitle = displayTitle;
+        }
+    }
+
+    private void attachReplyPopup(JTextArea area, String tabKey, String tabTitle) {
+        area.putClientProperty("tabKey", tabKey);
+        area.putClientProperty("tabTitle", tabTitle);
+
+        JPopupMenu popup = new JPopupMenu();
+        JMenuItem replyItem = new JMenuItem("Reply to this");
+        replyItem.addActionListener(ev -> {
+            try {
+                Point p = area.getMousePosition();
+                if (p == null) return;
+                int pos = area.viewToModel2D(p);
+                String line = getLineAt(area, pos);
+                if (line == null || line.isEmpty()) return;
+                String scopeTitle = (String) area.getClientProperty("tabTitle");
+                createReplyContextFromLine(scopeTitle, line);
+            } catch (Exception ex) {
+                appendError("Reply failed: " + ex.getMessage());
+            }
+        });
+        popup.add(replyItem);
+
+        area.setComponentPopupMenu(popup);
+
+        area.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
+                    try {
+                        int pos = area.viewToModel2D(e.getPoint());
+                        String line = getLineAt(area, pos);
+                        if (line == null || line.isEmpty()) return;
+                        String scopeTitle = (String) area.getClientProperty("tabTitle");
+                        createReplyContextFromLine(scopeTitle, line);
+                    } catch (Exception ex) {
+                        appendError("Reply failed: " + ex.getMessage());
+                    }
+                }
+            }
+        });
+    }
+
+    private String getLineAt(JTextArea area, int pos) throws BadLocationException {
+        int start = Utilities.getRowStart(area, pos);
+        int end = Utilities.getRowEnd(area, pos);
+        if (start < 0 || end < 0 || end <= start) return null;
+        return area.getText().substring(start, end).trim();
+    }
+
+    private void createReplyContextFromLine(String tabTitle, String line) {
+        String excerpt = extractExcerpt(line);
+        if (excerpt != null && excerpt.length() > 160) excerpt = excerpt.substring(0, 160) + "…";
+
+        if (tabTitle.startsWith("Room #")) {
+            String room = tabTitle.substring("Room #".length());
+            Long id = parseIdAtEnd(line); // može biti null ako linija nema id (npr. stari format)
+            replyContext = new ReplyContext(ReplyScope.ROOM, room, id, excerpt, "Room #" + room + (id != null ? (" id=" + id) : ""));
+            modeCombo.setSelectedItem("Room");
+            modeCards.show(modeCardPanel, "Room");
+            roomSendField.setText(room);
+        } else if (tabTitle.startsWith("PM @")) {
+            String other = tabTitle.substring("PM @".length());
+            replyContext = new ReplyContext(ReplyScope.PM, null, null, excerpt, "PM @" + other);
+            modeCombo.setSelectedItem("Private");
+            modeCards.show(modeCardPanel, "Private");
+            pmToField.setText(other);
+        } else if (tabTitle.startsWith("MC [") && tabTitle.endsWith("]")) {
+            String inside = tabTitle.substring(4, tabTitle.length()-1);
+            replyContext = new ReplyContext(ReplyScope.MC, null, null, excerpt, "MC [" + inside + "]");
+            modeCombo.setSelectedItem("Multicast");
+            modeCards.show(modeCardPanel, "Multicast");
+            mcToField.setText(inside);
+        } else {
+            replyContext = new ReplyContext(ReplyScope.PUBLIC, null, null, excerpt, "Public");
+            modeCombo.setSelectedItem("Public");
+            modeCards.show(modeCardPanel, "Public");
+        }
+        replyLabel.setText(replyContext.displayTitle + (replyContext.excerpt == null || replyContext.excerpt.isEmpty() ? "" : (" — \"" + replyContext.excerpt + "\"")));
+        replyBar.setVisible(true);
+    }
+
+    private Long parseIdAtEnd(String line) {
+        Matcher m = ID_AT_END.matcher(line);
+        if (m.find()) {
+            try { return Long.parseLong(m.group(1)); } catch (NumberFormatException ignore) {}
+        }
+        return null;
+    }
+
+    private String extractExcerpt(String line) {
+        // Pokušaj da izvučeš poruku iza ": " ili ":" uobičajenih formata
+        // Primeri:
+        // - "[#room] user: text (id=...)" -> "text ..."
+        // - "user:text" (public)
+        // - "[PM] from -> you: text" ili "[PM to user] text"
+        int idx = line.indexOf(": ");
+        if (idx >= 0 && idx + 2 <= line.length()) {
+            return line.substring(idx + 2).replaceAll("\\(id=\\d+\\)\\s*$", "").trim();
+        }
+        int idx2 = line.indexOf(':');
+        if (idx2 >= 0 && idx2 + 1 <= line.length()) {
+            return line.substring(idx2 + 1).replaceAll("\\(id=\\d+\\)\\s*$", "").trim();
+        }
+        // fallback – vrati celu liniju
+        return line;
+    }
+
+    private ReplyMeta buildReplyMetaForSend(ReplyScope defaultScope, String room, Long id) {
+        if (replyContext == null) return null;
+        ReplyScope scope = replyContext.scope != null ? replyContext.scope : defaultScope;
+        String ex = replyContext.excerpt;
+        switch (scope) {
+            case ROOM:
+                String r = replyContext.room != null ? replyContext.room : room;
+                Long rid = replyContext.replyToId != null ? replyContext.replyToId : id;
+                return new ReplyMeta(ReplyScope.ROOM, r, rid, null, ex, null);
+            case PM:
+                return new ReplyMeta(ReplyScope.PM, null, null, null, ex, null);
+            case MC:
+                return new ReplyMeta(ReplyScope.MC, null, null, null, ex, null);
+            case PUBLIC:
+            default:
+                return new ReplyMeta(ReplyScope.PUBLIC, null, null, null, ex, null);
+        }
+    }
+
+    private void clearReplyContext() {
+        replyContext = null;
+        replyLabel.setText("");
+        replyBar.setVisible(false);
     }
 
     public static void main(String[] args) {
