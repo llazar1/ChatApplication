@@ -65,4 +65,20 @@ class Room {
         }
         return res;
     }
+
+    // NOVO: izmeni poruku ako postoji i ako je autor 'username'
+    synchronized MessageRecord editMessage(long id, String username, String newText) {
+        for (MessageRecord mr : history) {
+            if (mr.getId() == id) {
+                if (!username.equals(mr.getFrom())) {
+                    return null; // nije vlasnik poruke
+                }
+                mr.setText(newText);
+                mr.setEdited(true);
+                mr.setEditedAt(System.currentTimeMillis());
+                return mr;
+            }
+        }
+        return null; // nije nađeno
+    }
 }

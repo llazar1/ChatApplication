@@ -13,6 +13,7 @@ import com.esotericsoftware.kryonet.Server;
 import com.esotericsoftware.kryonet.rmi.ObjectSpace;
 
 import rs.raf.pds.v4.z5.messages.ChatMessage;
+import rs.raf.pds.v4.z5.messages.EditRoomRequest;
 import rs.raf.pds.v4.z5.messages.InfoMessage;
 import rs.raf.pds.v4.z5.messages.KryoUtil;
 import rs.raf.pds.v4.z5.messages.ListUsers;
@@ -96,6 +97,12 @@ public class ChatServer implements Runnable{
 
                 if (object instanceof RoomChatMessage) {
                     handleRoomChatMessage(connection, (RoomChatMessage) object);
+                    return;
+                }
+
+                // NOVO: edit poruke u sobi
+                if (object instanceof EditRoomRequest) {
+                    handleEditRoomRequest(connection, (EditRoomRequest) object);
                     return;
                 }
 
@@ -207,24 +214,63 @@ public class ChatServer implements Runnable{
         }
         long id = nextId.getAndIncrement();
         long ts = System.currentTimeMillis();
-
-        // upiši u istoriju sa ReplyMeta ako postoji
         MessageRecord mr = new MessageRecord(id, roomName, from, rcm.getTxt(), ts, rcm.getReply());
         room.append(mr);
 
-        // pripremi isporuku (setuj reply)
         RoomChatMessage out = new RoomChatMessage(roomName, from, rcm.getTxt());
         out.setId(id);
         out.setTimestamp(ts);
         out.setReply(rcm.getReply());
+        out.setEdited(false);
 
-        // pošalji svim online članovima
         for (String member : room.members) {
             Connection c = userConnectionMap.get(member);
             if (c != null && c.isConnected()) {
                 c.sendTCP(out);
             }
         }
+    }
+
+    // NOVO: Edit u sobi
+    private void handleEditRoomRequest(Connection conn, EditRoomRequest req) {
+        String editor = connectionUserMap.get(conn);
+        if (editor == null) {
+            conn.sendTCP(new InfoMessage("Edit error: not logged in."));
+            return;
+        }
+        if (req.getRoom() == null || req.getRoom().isEmpty()) {
+            conn.sendTCP(new InfoMessage("Edit error: missing room."));
+            return;
+        }
+        Room room = rooms.get(req.getRoom());
+        if (room == null) {
+            conn.sendTCP(new InfoMessage("Edit error: room #" + req.getRoom() + " does not exist."));
+            return;
+        }
+        if (!room.isMember(editor)) {
+            conn.sendTCP(new InfoMessage("Edit error: you are not a member of #" + req.getRoom() + "."));
+            return;
+        }
+        MessageRecord updated = room.editMessage(req.getMessageId(), editor, req.getNewText());
+        if (updated == null) {
+            conn.sendTCP(new InfoMessage("Edit error: message not found or not owned by you."));
+            return;
+        }
+
+        // Emituj svima novi sadržaj sa edited flag-om
+        RoomChatMessage editedOut = new RoomChatMessage(updated.getRoom(), updated.getFrom(), updated.getText());
+        editedOut.setId(updated.getId());
+        editedOut.setTimestamp(System.currentTimeMillis()); // ili updated.getEditedAt()
+        editedOut.setReply(updated.getReply());
+        editedOut.setEdited(true);
+
+        for (String member : room.members) {
+            Connection c = userConnectionMap.get(member);
+            if (c != null && c.isConnected()) {
+                c.sendTCP(editedOut);
+            }
+        }
+        conn.sendTCP(new InfoMessage("Edited message id=" + updated.getId() + " in #" + updated.getRoom()));
     }
 
     String[] getAllUsers() {

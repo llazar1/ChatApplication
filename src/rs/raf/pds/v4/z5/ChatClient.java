@@ -15,6 +15,7 @@ import com.esotericsoftware.kryonet.Listener;
 import com.esotericsoftware.kryonet.rmi.ObjectSpace;
 
 import rs.raf.pds.v4.z5.messages.ChatMessage;
+import rs.raf.pds.v4.z5.messages.EditRoomRequest;
 import rs.raf.pds.v4.z5.messages.InfoMessage;
 import rs.raf.pds.v4.z5.messages.KryoUtil;
 import rs.raf.pds.v4.z5.messages.ListUsers;
@@ -151,7 +152,8 @@ public class ChatClient implements Runnable{
 
     private void showRoomMessage(RoomChatMessage rm) {
         printReplyPrefix(rm.getReply());
-        System.out.println("[#" + rm.getRoom() + "] " + rm.getFrom() + ": " + rm.getTxt());
+        String editedTag = rm.isEdited() ? " [edited]" : "";
+        System.out.println("[#" + rm.getRoom() + "] " + rm.getFrom() + ": " + rm.getTxt() + editedTag);
         oldestShownPerRoom.merge(rm.getRoom(), rm.getId(), Math::min);
     }
 
@@ -206,6 +208,9 @@ public class ChatClient implements Runnable{
                 }
                 else if (userInput.startsWith("/reply ")) {
                     handleReplyCommand(userInput.substring(7).trim());
+                }
+                else if (userInput.startsWith("/edit ")) {
+                    handleEditCommand(userInput.substring(6).trim());
                 }
                 else if (userInput.startsWith("@")) {
                     int sp = userInput.indexOf(' ');
@@ -271,11 +276,6 @@ public class ChatClient implements Runnable{
 
     private void handleReplyCommand(String arg) {
         try {
-            // očekivani formati:
-            // /reply pub <excerpt> -- <poruka>
-            // /reply pm @user <excerpt> -- <poruka>
-            // /reply mc u1,u2 <excerpt> -- <poruka>
-            // /reply room <room> <id> <excerpt> -- <poruka>
             if (arg.startsWith("pub ")) {
                 String rest = arg.substring(4).trim();
                 String[] parts = splitExcerptAndMessage(rest);
@@ -294,7 +294,7 @@ public class ChatClient implements Runnable{
                 String[] parts = splitExcerptAndMessage(payload);
                 String to = user.startsWith("@") ? user.substring(1) : user;
                 ReplyMeta meta = new ReplyMeta(ReplyScope.PM, null, null, to, parts[0], null);
-                PrivateMessage pm = new PrivateMessage(this.userName, to, parts[1]);
+                PrivateMessage pm = new PrivateMessage(userName, to, parts[1]);
                 pm.setReply(meta);
                 client.sendTCP(pm);
                 return;
@@ -310,7 +310,7 @@ public class ChatClient implements Runnable{
                     .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
                 if (to.isEmpty()) { showMessage("Lista primaoca je prazna."); return; }
                 ReplyMeta meta = new ReplyMeta(ReplyScope.MC, null, null, null, parts[0], null);
-                MulticastMessage mm = new MulticastMessage(this.userName, to, parts[1]);
+                MulticastMessage mm = new MulticastMessage(userName, to, parts[1]);
                 mm.setReply(meta);
                 client.sendTCP(mm);
                 return;
@@ -336,8 +336,27 @@ public class ChatClient implements Runnable{
         }
     }
 
+    // NOVO: /edit room <room> <id> <new text>
+    private void handleEditCommand(String arg) {
+        try {
+            if (arg.startsWith("room ")) {
+                String rest = arg.substring(5).trim();
+                String[] toks = rest.split("\\s+", 3);
+                if (toks.length < 3) { showMessage("Format: /edit room <room> <id> <new text>"); return; }
+                String room = toks[0];
+                long id;
+                try { id = Long.parseLong(toks[1]); } catch (NumberFormatException nfe) { showMessage("Neispravan id."); return; }
+                String newText = toks[2];
+                client.sendTCP(new EditRoomRequest(room, id, newText));
+                return;
+            }
+            showMessage("Nepoznata /edit komanda. Dostupno: room");
+        } catch (Exception ex) {
+            showMessage("Edit error: " + ex.getMessage());
+        }
+    }
+
     private String[] splitExcerptAndMessage(String s) {
-        // deli po " -- " (razmak, dve crtice, razmak). Ako nema, excerpt=null, poruka = s
         String sep = " -- ";
         int i = s.indexOf(sep);
         String excerpt, msg;
@@ -363,7 +382,6 @@ public class ChatClient implements Runnable{
             if (arg.startsWith("join ")) {
                 String name = arg.substring("join ".length()).trim();
                 List<MessageRecord> last = chatRoomRpc.joinRoom(name, userName, 10);
-
                 if (last != null) {
                     printHistory(name, last);
                 }
@@ -434,14 +452,14 @@ public class ChatClient implements Runnable{
         }
         long minId = Long.MAX_VALUE;
         for (MessageRecord mr : list) {
-            String base = "[#" + room + "] " + mr.getFrom() + ": " + mr.getText() + " (id=" + mr.getId() + ")";
             if (mr.getReply() != null) {
                 String who = mr.getReply().getOriginalFrom() != null ? mr.getReply().getOriginalFrom() : "";
                 String ex = mr.getReply().getOriginalExcerpt() != null ? mr.getReply().getOriginalExcerpt() : "";
                 String idStr = mr.getReply().getReplyToMessageId() != null ? (" id=" + mr.getReply().getReplyToMessageId()) : "";
                 System.out.println("↪︎ reply to #" + room + idStr + (who.isEmpty() ? "" : (" from " + who)) + (ex.isEmpty() ? "" : (" — \"" + ex + "\"")));
             }
-            System.out.println(base);
+            String editedTag = mr.isEdited() ? " [edited]" : "";
+            System.out.println("[#" + room + "] " + mr.getFrom() + ": " + mr.getText() + " (id=" + mr.getId() + ")" + editedTag);
             if (mr.getId() < minId) minId = mr.getId();
         }
         if (minId != Long.MAX_VALUE) oldestShownPerRoom.put(room, minId);

@@ -7,6 +7,7 @@ public class RoomChatMessage {
     private long id;
     private long timestamp;
     private ReplyMeta reply; // NOVO
+    private boolean edited;  // NOVO
 
     public RoomChatMessage() { }
 
@@ -23,8 +24,10 @@ public class RoomChatMessage {
     public long getId() { return id; }
     public long getTimestamp() { return timestamp; }
     public ReplyMeta getReply() { return reply; }
+    public boolean isEdited() { return edited; }
 
     public void setId(long id) { this.id = id; }
     public void setTimestamp(long timestamp) { this.timestamp = timestamp; }
     public void setReply(ReplyMeta reply) { this.reply = reply; }
+    public void setEdited(boolean edited) { this.edited = edited; }
 }

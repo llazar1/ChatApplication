@@ -7,6 +7,8 @@ public class MessageRecord {
     private String text;
     private long timestamp;
     private ReplyMeta reply; // NOVO
+    private boolean edited;  // NOVO
+    private long editedAt;   // NOVO
 
     public MessageRecord() { }
 
@@ -21,6 +23,8 @@ public class MessageRecord {
         this.text = text;
         this.timestamp = timestamp;
         this.reply = reply;
+        this.edited = false;
+        this.editedAt = 0L;
     }
 
     public long getId() { return id; }
@@ -29,4 +33,11 @@ public class MessageRecord {
     public String getText() { return text; }
     public long getTimestamp() { return timestamp; }
     public ReplyMeta getReply() { return reply; }
+    public boolean isEdited() { return edited; }
+    public long getEditedAt() { return editedAt; }
+
+    // Setteri za edit
+    public void setText(String newText) { this.text = newText; }
+    public void setEdited(boolean edited) { this.edited = edited; }
+    public void setEditedAt(long editedAt) { this.editedAt = editedAt; }
 }

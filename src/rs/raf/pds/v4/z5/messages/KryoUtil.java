@@ -31,8 +31,11 @@ public class KryoUtil {
         kryo.register(MessageRecord.class);
         kryo.register(RoomChatMessage.class);
 
-        // NOVO: Reply
+        // Reply
         kryo.register(ReplyScope.class);
         kryo.register(ReplyMeta.class);
+
+        // Edit poruke
+        kryo.register(EditRoomRequest.class);
     }
 }
