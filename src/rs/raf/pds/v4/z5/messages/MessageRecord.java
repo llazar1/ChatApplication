@@ -6,9 +6,9 @@ public class MessageRecord {
     private String from;
     private String text;
     private long timestamp;
-    private ReplyMeta reply; // NOVO
-    private boolean edited;  // NOVO
-    private long editedAt;   // NOVO
+    private ReplyMeta reply; 
+    private boolean edited;  
+    private long editedAt;   
 
     public MessageRecord() { }
 

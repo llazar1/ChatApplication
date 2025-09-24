@@ -6,8 +6,8 @@ public class RoomChatMessage {
     private String txt;
     private long id;
     private long timestamp;
-    private ReplyMeta reply; // NOVO
-    private boolean edited;  // NOVO
+    private ReplyMeta reply; 
+    private boolean edited;  
 
     public RoomChatMessage() { }
 

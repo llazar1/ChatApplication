@@ -18,13 +18,13 @@ class Room {
         this.name = name;
         this.owner = owner;
         if (owner != null && !owner.isBlank()) {
-            members.add(owner); // kreator je automatski član
+            members.add(owner);
         }
     }
 
     synchronized void addMember(String username) {
         members.add(username);
-        invited.remove(username); // ako je bio pozvan, više nije u pendingu
+        invited.remove(username); 
     }
 
     synchronized boolean isMember(String username) {
@@ -60,18 +60,17 @@ class Room {
         for (int i = history.size() - 1; i >= 0 && res.size() < limit; i--) {
             MessageRecord mr = history.get(i);
             if (mr.getId() < beforeId) {
-                res.add(0, mr); // zadrži rastući redosled
+                res.add(0, mr); 
             }
         }
         return res;
     }
 
-    // NOVO: izmeni poruku ako postoji i ako je autor 'username'
     synchronized MessageRecord editMessage(long id, String username, String newText) {
         for (MessageRecord mr : history) {
             if (mr.getId() == id) {
                 if (!username.equals(mr.getFrom())) {
-                    return null; // nije vlasnik poruke
+                    return null; 
                 }
                 mr.setText(newText);
                 mr.setEdited(true);
@@ -79,6 +78,6 @@ class Room {
                 return mr;
             }
         }
-        return null; // nije nađeno
+        return null; 
     }
 }

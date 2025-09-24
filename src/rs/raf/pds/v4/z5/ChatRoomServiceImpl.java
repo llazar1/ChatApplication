@@ -38,19 +38,19 @@ class ChatRoomServiceImpl implements ChatRoomService {
             Connection c = server.userConnectionMap.get(username);
             if (c != null) c.sendTCP(new InfoMessage("Room #" + room + " does not exist."));
             System.out.println("[RPC] joinRoom denied (no room) room=" + room + " user=" + username);
-            return null; // join NIJE uspešan
+            return null; 
         }
         synchronized (r) {
             if (r.isOwner(username) || r.isInvited(username) || r.isMember(username)) {
                 r.addMember(username);
-                List<MessageRecord> out = r.lastN(lastN); // može biti prazno
+                List<MessageRecord> out = r.lastN(lastN); 
                 System.out.println("[RPC] joinRoom OK room=" + room + " user=" + username + " -> " + out.size());
-                return out; // join USPEO
+                return out; 
             } else {
                 Connection c = server.userConnectionMap.get(username);
                 if (c != null) c.sendTCP(new InfoMessage("You are not invited to #" + room + ". Wait for an invite from the owner."));
                 System.out.println("[RPC] joinRoom denied (not invited) room=" + room + " user=" + username);
-                return null; // join NIJE uspešan
+                return null; 
             }
         }
     }

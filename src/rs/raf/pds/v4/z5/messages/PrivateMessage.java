@@ -1,15 +1,18 @@
 package rs.raf.pds.v4.z5.messages;
 
-public class PrivateMessage {
+import java.io.Serializable;
+
+public class PrivateMessage implements Serializable {
     private String from;
     private String to;
     private String txt;
     private long timestamp;
-    private long id; // dodeljuje server
-    private ReplyMeta reply; // NOVO
+    private long id; 
+    private ReplyMeta reply;
 
-    protected PrivateMessage() {
-    }
+    private boolean edited;
+
+    protected PrivateMessage() { }
 
     public PrivateMessage(String from, String to, String txt) {
         this.from = from;
@@ -18,30 +21,19 @@ public class PrivateMessage {
         this.timestamp = System.currentTimeMillis();
     }
 
-    public String getFrom() {
-        return from;
-    }
-
-    public String getTo() {
-        return to;
-    }
-
-    public String getTxt() {
-        return txt;
-    }
-
-    public long getTimestamp() {
-        return timestamp;
-    }
-
-    public long getId() {
-        return id;
-    }
-
-    public void setId(long id) {
-        this.id = id;
-    }
-
+    public String getFrom() { return from; }
+    public String getTo() { return to; }
+    public String getTxt() { return txt; }
+    public long getTimestamp() { return timestamp; }
+    public long getId() { return id; }
     public ReplyMeta getReply() { return reply; }
+    public boolean isEdited() { return edited; }
+
+    public void setFrom(String from) { this.from = from; }
+    public void setTo(String to) { this.to = to; }
+    public void setTxt(String txt) { this.txt = txt; }
+    public void setTimestamp(long timestamp) { this.timestamp = timestamp; }
+    public void setId(long id) { this.id = id; }
     public void setReply(ReplyMeta reply) { this.reply = reply; }
+    public void setEdited(boolean edited) { this.edited = edited; }
 }

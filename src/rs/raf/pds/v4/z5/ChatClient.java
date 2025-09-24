@@ -3,10 +3,7 @@ package rs.raf.pds.v4.z5;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.stream.Collectors;
 
 import com.esotericsoftware.kryonet.Client;
@@ -15,6 +12,7 @@ import com.esotericsoftware.kryonet.Listener;
 import com.esotericsoftware.kryonet.rmi.ObjectSpace;
 
 import rs.raf.pds.v4.z5.messages.ChatMessage;
+import rs.raf.pds.v4.z5.messages.EditMessageRequest;
 import rs.raf.pds.v4.z5.messages.EditRoomRequest;
 import rs.raf.pds.v4.z5.messages.InfoMessage;
 import rs.raf.pds.v4.z5.messages.KryoUtil;
@@ -29,14 +27,15 @@ import rs.raf.pds.v4.z5.messages.RoomChatMessage;
 import rs.raf.pds.v4.z5.messages.WhoRequest;
 import rs.raf.pds.v4.z5.rpc.ChatRoomService;
 
-public class ChatClient implements Runnable{
+
+public class ChatClient implements Runnable {
 
     public static int DEFAULT_CLIENT_READ_BUFFER_SIZE = 1000000;
     public static int DEFAULT_CLIENT_WRITE_BUFFER_SIZE = 1000000;
-    
+
     private volatile Thread thread = null;
     volatile boolean running = false;
-    
+
     final Client client;
     final String hostName;
     final int portNumber;
@@ -44,7 +43,7 @@ public class ChatClient implements Runnable{
 
     private ChatRoomService chatRoomRpc;
     private final Map<String, Long> oldestShownPerRoom = new HashMap<>();
-    
+
     public ChatClient(String hostName, int portNumber, String userName) {
         this.client = new Client(DEFAULT_CLIENT_WRITE_BUFFER_SIZE, DEFAULT_CLIENT_READ_BUFFER_SIZE);
         this.hostName = hostName;
@@ -57,45 +56,38 @@ public class ChatClient implements Runnable{
     private void registerListener() {
         client.addListener(new Listener() {
             @Override
-            public void connected (Connection connection) {
+            public void connected(Connection connection) {
                 chatRoomRpc = ObjectSpace.getRemoteObject(client, ChatRoomService.OBJECT_ID, ChatRoomService.class);
                 client.sendTCP(new Login(userName));
             }
-            
+
             @Override
-            public void received (Connection connection, Object object) {
+            public void received(Connection connection, Object object) {
                 if (object instanceof ChatMessage) {
-                    ChatMessage chatMessage = (ChatMessage)object;
-                    showChatMessage(chatMessage);
+                    showChatMessage((ChatMessage) object);
                     return;
                 }
                 if (object instanceof PrivateMessage) {
-                    PrivateMessage pm = (PrivateMessage) object;
-                    showPrivateMessage(pm);
+                    showPrivateMessage((PrivateMessage) object);
                     return;
                 }
                 if (object instanceof MulticastMessage) {
-                    MulticastMessage mm = (MulticastMessage) object;
-                    showMulticastMessage(mm);
+                    showMulticastMessage((MulticastMessage) object);
                     return;
                 }
                 if (object instanceof RoomChatMessage) {
-                    RoomChatMessage rm = (RoomChatMessage) object;
-                    showRoomMessage(rm);
+                    showRoomMessage((RoomChatMessage) object);
                     return;
                 }
                 if (object instanceof ListUsers) {
-                    ListUsers listUsers = (ListUsers)object;
-                    showOnlineUsers(listUsers.getUsers());
+                    showOnlineUsers(((ListUsers) object).getUsers());
                     return;
                 }
                 if (object instanceof InfoMessage) {
-                    InfoMessage message = (InfoMessage)object;
-                    showMessage("Server:"+message.getTxt());
-                    return;
+                    showMessage("Server:" + ((InfoMessage) object).getTxt());
                 }
             }
-            
+
             @Override
             public void disconnected(Connection connection) {
                 showMessage("Disconnected from server.");
@@ -127,33 +119,37 @@ public class ChatClient implements Runnable{
 
     private void showChatMessage(ChatMessage chatMessage) {
         printReplyPrefix(chatMessage.getReply());
-        System.out.println(chatMessage.getUser()+":"+chatMessage.getTxt());
+        String editedTag = chatMessage.isEdited() ? " [edited]" : "";
+        System.out.println(chatMessage.getUser() + ": " + chatMessage.getTxt() + " (id=" + chatMessage.getId() + ")" + editedTag);
     }
 
     private void showPrivateMessage(PrivateMessage pm) {
         printReplyPrefix(pm.getReply());
+        String editedTag = pm.isEdited() ? " [edited]" : "";
         if (userName.equals(pm.getTo())) {
-            System.out.println("[PM] " + pm.getFrom() + " -> you: " + pm.getTxt());
+            System.out.println("[PM] " + pm.getFrom() + " -> you: " + pm.getTxt() + " (id=" + pm.getId() + ")" + editedTag);
         } else if (userName.equals(pm.getFrom())) {
-            System.out.println("[PM to " + pm.getTo() + "] " + pm.getTxt());
+            System.out.println("[PM to " + pm.getTo() + "] " + pm.getTxt() + " (id=" + pm.getId() + ")" + editedTag);
         }
     }
 
     private void showMulticastMessage(MulticastMessage mm) {
         printReplyPrefix(mm.getReply());
+        String editedTag = mm.isEdited() ? " [edited]" : "";
         boolean iAmRecipient = mm.getTo() != null && mm.getTo().contains(userName);
+        String idStr = " (id=" + mm.getId() + ")" + editedTag;
         if (iAmRecipient) {
-            System.out.println("[MC] " + mm.getFrom() + " -> group: " + mm.getTxt());
+            System.out.println("[MC] " + mm.getFrom() + " -> group: " + mm.getTxt() + idStr);
         } else if (userName.equals(mm.getFrom())) {
             String targets = String.join(",", mm.getTo());
-            System.out.println("[MC to " + targets + "] " + mm.getTxt());
+            System.out.println("[MC to " + targets + "] " + mm.getTxt() + idStr);
         }
     }
 
     private void showRoomMessage(RoomChatMessage rm) {
         printReplyPrefix(rm.getReply());
         String editedTag = rm.isEdited() ? " [edited]" : "";
-        System.out.println("[#" + rm.getRoom() + "] " + rm.getFrom() + ": " + rm.getTxt() + editedTag);
+        System.out.println("[#" + rm.getRoom() + "] " + rm.getFrom() + ": " + rm.getTxt() + " (id=" + rm.getId() + ")" + editedTag);
         oldestShownPerRoom.merge(rm.getRoom(), rm.getId(), Math::min);
     }
 
@@ -163,10 +159,9 @@ public class ChatClient implements Runnable{
 
     private void showOnlineUsers(String[] users) {
         System.out.print("Server:");
-        for (int i=0; i<users.length; i++) {
-            String user = users[i];
-            System.out.print(user);
-            System.out.printf((i==users.length-1?"\n":", "));
+        for (int i = 0; i < users.length; i++) {
+            System.out.print(users[i]);
+            System.out.print(i == users.length - 1 ? "\n" : ", ");
         }
     }
 
@@ -183,11 +178,10 @@ public class ChatClient implements Runnable{
         Thread stopThread = thread;
         thread = null;
         running = false;
-        if (stopThread != null)
-            stopThread.interrupt();
+        if (stopThread != null) stopThread.interrupt();
         client.close();
     }
-    
+
     public void connect() throws IOException {
         client.connect(10000, hostName, portNumber);
     }
@@ -197,33 +191,28 @@ public class ChatClient implements Runnable{
         try (BufferedReader stdIn = new BufferedReader(new InputStreamReader(System.in))) {
             String userInput;
             running = true;
-            
             while (running) {
                 userInput = stdIn.readLine();
                 if (userInput == null || "BYE".equalsIgnoreCase(userInput)) {
                     running = false;
-                }
-                else if ("WHO".equalsIgnoreCase(userInput)){
+                } else if ("WHO".equalsIgnoreCase(userInput)) {
                     client.sendTCP(new WhoRequest());
-                }
-                else if (userInput.startsWith("/reply ")) {
+                } else if (userInput.startsWith("/reply ")) {
                     handleReplyCommand(userInput.substring(7).trim());
-                }
-                else if (userInput.startsWith("/edit ")) {
+                } else if (userInput.startsWith("/edit ")) {
                     handleEditCommand(userInput.substring(6).trim());
-                }
-                else if (userInput.startsWith("@")) {
+                } else if (userInput.startsWith("@")) {
                     int sp = userInput.indexOf(' ');
-                    if (sp <= 1 || sp == userInput.length()-1) {
+                    if (sp <= 1 || sp == userInput.length() - 1) {
                         showMessage("Format: @korisnik poruka ili @u1,@u2 poruka");
                     } else {
                         String header = userInput.substring(1, sp).trim();
-                        String text = userInput.substring(sp+1);
+                        String text = userInput.substring(sp + 1);
                         if (header.contains(",")) {
                             List<String> to = Arrays.stream(header.split(","))
-                                .map(String::trim)
-                                .filter(s -> !s.isEmpty())
-                                .collect(Collectors.toList());
+                                    .map(String::trim)
+                                    .filter(s -> !s.isEmpty())
+                                    .collect(Collectors.toList());
                             if (to.isEmpty()) {
                                 showMessage("Greška: prazna lista primaoca.");
                             } else {
@@ -235,36 +224,29 @@ public class ChatClient implements Runnable{
                             client.sendTCP(pm);
                         }
                     }
-                }
-                else if (userInput.startsWith("#")) {
+                } else if (userInput.startsWith("#")) {
                     int sp = userInput.indexOf(' ');
-                    if (sp <= 1 || sp == userInput.length()-1) {
+                    if (sp <= 1 || sp == userInput.length() - 1) {
                         showMessage("Format: #room tekst");
                     } else {
                         String room = userInput.substring(1, sp).trim();
-                        String text = userInput.substring(sp+1);
+                        String text = userInput.substring(sp + 1);
                         client.sendTCP(new RoomChatMessage(room, userName, text));
                     }
-                }
-                else if (userInput.startsWith("/rooms")) {
+                } else if (userInput.startsWith("/rooms")) {
                     if (chatRoomRpc == null) { showMessage("RPC not ready."); continue; }
                     List<String> rooms = chatRoomRpc.listRooms();
-                    if (rooms.isEmpty()) {
-                        showMessage("Nema soba.");
-                    } else {
-                        showMessage("Sobe: " + String.join(", ", rooms));
-                    }
-                }
-                else if (userInput.startsWith("/room ")) {
+                    if (rooms.isEmpty()) showMessage("Nema soba.");
+                    else showMessage("Sobe: " + String.join(", ", rooms));
+                } else if (userInput.startsWith("/room ")) {
                     if (!client.isConnected()) { showMessage("Nisi konektovan na server."); continue; }
                     if (chatRoomRpc == null) { showMessage("RPC not ready."); continue; }
                     handleRoomCommand(userInput.substring(6).trim());
-                }
-                else {
+                } else {
                     ChatMessage message = new ChatMessage(userName, userInput);
                     client.sendTCP(message);
                 }
-           }
+            }
         } catch (IOException e) {
             e.printStackTrace();
         } finally {
@@ -290,7 +272,7 @@ public class ChatClient implements Runnable{
                 int sp = rest.indexOf(' ');
                 if (sp <= 0) { showMessage("Format: /reply pm @user <excerpt> -- <poruka>"); return; }
                 String user = rest.substring(0, sp).trim();
-                String payload = rest.substring(sp+1).trim();
+                String payload = rest.substring(sp + 1).trim();
                 String[] parts = splitExcerptAndMessage(payload);
                 String to = user.startsWith("@") ? user.substring(1) : user;
                 ReplyMeta meta = new ReplyMeta(ReplyScope.PM, null, null, to, parts[0], null);
@@ -304,10 +286,10 @@ public class ChatClient implements Runnable{
                 int sp = rest.indexOf(' ');
                 if (sp <= 0) { showMessage("Format: /reply mc u1,u2 <excerpt> -- <poruka>"); return; }
                 String usersStr = rest.substring(0, sp).trim();
-                String payload = rest.substring(sp+1).trim();
+                String payload = rest.substring(sp + 1).trim();
                 String[] parts = splitExcerptAndMessage(payload);
                 List<String> to = Arrays.stream(usersStr.split(","))
-                    .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
+                        .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
                 if (to.isEmpty()) { showMessage("Lista primaoca je prazna."); return; }
                 ReplyMeta meta = new ReplyMeta(ReplyScope.MC, null, null, null, parts[0], null);
                 MulticastMessage mm = new MulticastMessage(userName, to, parts[1]);
@@ -320,7 +302,7 @@ public class ChatClient implements Runnable{
                 String[] toks = rest.split("\\s+", 3);
                 if (toks.length < 3) { showMessage("Format: /reply room <room> <id> <excerpt> -- <poruka>"); return; }
                 String room = toks[0];
-                Long id = null;
+                Long id;
                 try { id = Long.parseLong(toks[1]); } catch (NumberFormatException nfe) { showMessage("Neispravan id."); return; }
                 String payload = toks[2];
                 String[] parts = splitExcerptAndMessage(payload);
@@ -336,21 +318,56 @@ public class ChatClient implements Runnable{
         }
     }
 
-    // NOVO: /edit room <room> <id> <new text>
     private void handleEditCommand(String arg) {
         try {
+            if (arg.startsWith("public ")) {
+                String rest = arg.substring(7).trim();
+                int sp = rest.indexOf(' ');
+                if (sp <= 0) { showMessage("Format: /edit public <id> <new text>"); return; }
+                long id = Long.parseLong(rest.substring(0, sp));
+                String newText = rest.substring(sp + 1);
+                client.sendTCP(new EditMessageRequest(EditMessageRequest.MType.PUBLIC, id, newText));
+                return;
+            }
+            if (arg.startsWith("pm ")) {
+                String rest = arg.substring(3).trim();
+                int sp = rest.indexOf(' ');
+                if (sp <= 0) { showMessage("Format: /edit pm <id> <new text>"); return; }
+                long id = Long.parseLong(rest.substring(0, sp));
+                String newText = rest.substring(sp + 1);
+                client.sendTCP(new EditMessageRequest(EditMessageRequest.MType.PM, id, newText));
+                return;
+            }
+            if (arg.startsWith("mc ")) {
+                String rest = arg.substring(3).trim();
+                int sp = rest.indexOf(' ');
+                if (sp <= 0) { showMessage("Format: /edit mc <id> <new text>"); return; }
+                long id = Long.parseLong(rest.substring(0, sp));
+                String newText = rest.substring(sp + 1);
+                client.sendTCP(new EditMessageRequest(EditMessageRequest.MType.MC, id, newText));
+                return;
+            }
             if (arg.startsWith("room ")) {
                 String rest = arg.substring(5).trim();
                 String[] toks = rest.split("\\s+", 3);
                 if (toks.length < 3) { showMessage("Format: /edit room <room> <id> <new text>"); return; }
                 String room = toks[0];
-                long id;
-                try { id = Long.parseLong(toks[1]); } catch (NumberFormatException nfe) { showMessage("Neispravan id."); return; }
+                long id = Long.parseLong(toks[1]);
+                String newText = toks[2];
+                client.sendTCP(new EditMessageRequest(EditMessageRequest.MType.ROOM, id, newText, room));
+                return;
+            }
+            if (arg.startsWith("legacy-room ")) {
+                String rest = arg.substring("legacy-room ".length()).trim();
+                String[] toks = rest.split("\\s+", 3);
+                if (toks.length < 3) { showMessage("Format: /edit legacy-room <room> <id> <new text>"); return; }
+                String room = toks[0];
+                long id = Long.parseLong(toks[1]);
                 String newText = toks[2];
                 client.sendTCP(new EditRoomRequest(room, id, newText));
                 return;
             }
-            showMessage("Nepoznata /edit komanda. Dostupno: room");
+            showMessage("Nepoznata /edit komanda. Dostupno: public|pm|mc|room");
         } catch (Exception ex) {
             showMessage("Edit error: " + ex.getMessage());
         }
@@ -368,7 +385,7 @@ public class ChatClient implements Runnable{
             msg = s;
         }
         if (excerpt != null && excerpt.length() > 160) excerpt = excerpt.substring(0, 160) + "…";
-        return new String[] { excerpt, msg };
+        return new String[]{excerpt, msg};
     }
 
     private void handleRoomCommand(String arg) {
@@ -382,9 +399,7 @@ public class ChatClient implements Runnable{
             if (arg.startsWith("join ")) {
                 String name = arg.substring("join ".length()).trim();
                 List<MessageRecord> last = chatRoomRpc.joinRoom(name, userName, 10);
-                if (last != null) {
-                    printHistory(name, last);
-                }
+                if (last != null) printHistory(name, last);
                 return;
             }
             if (arg.startsWith("invite ")) {
@@ -392,7 +407,7 @@ public class ChatClient implements Runnable{
                 int sp = rest.indexOf(' ');
                 if (sp <= 0) { showMessage("Format: /room invite <room> user1,user2"); return; }
                 String room = rest.substring(0, sp).trim();
-                String usersStr = rest.substring(sp+1).trim();
+                String usersStr = rest.substring(sp + 1).trim();
                 List<String> users = Arrays.stream(usersStr.split(","))
                         .map(String::trim)
                         .filter(s -> !s.isEmpty())
@@ -414,11 +429,8 @@ public class ChatClient implements Runnable{
                 Long before = oldestShownPerRoom.get(room);
                 if (before == null) before = Long.MAX_VALUE;
                 List<MessageRecord> older = chatRoomRpc.fetchBefore(room, before, n);
-                if (older == null || older.isEmpty()) {
-                    showMessage("Nema starijih poruka za #" + room);
-                } else {
-                    printHistory(room, older);
-                }
+                if (older == null || older.isEmpty()) showMessage("Nema starijih poruka za #" + room);
+                else printHistory(room, older);
                 return;
             }
             if (arg.startsWith("last ")) {
@@ -431,11 +443,8 @@ public class ChatClient implements Runnable{
                     try { n = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) {}
                 }
                 List<MessageRecord> last = chatRoomRpc.fetchBefore(room, Long.MAX_VALUE, n);
-                if (last == null || last.isEmpty()) {
-                    showMessage("Nema poruka u #" + room);
-                } else {
-                    printHistory(room, last);
-                }
+                if (last == null || last.isEmpty()) showMessage("Nema poruka u #" + room);
+                else printHistory(room, last);
                 return;
             }
             showMessage("Nepoznata komanda. Dostupno: create|join|invite|more|last");
@@ -474,12 +483,12 @@ public class ChatClient implements Runnable{
         String hostName = args[0];
         int portNumber = Integer.parseInt(args[1]);
         String userName = args[2];
-        try{
+        try {
             ChatClient chatClient = new ChatClient(hostName, portNumber, userName);
             chatClient.start();
-        }catch(IOException e) {
+        } catch (IOException e) {
             e.printStackTrace();
-            System.err.println("Error:"+e.getMessage());
+            System.err.println("Error:" + e.getMessage());
             System.exit(-1);
         }
     }
