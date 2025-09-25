@@ -36,7 +36,6 @@ public class MessageRecord {
     public boolean isEdited() { return edited; }
     public long getEditedAt() { return editedAt; }
 
-    // Setteri za edit
     public void setText(String newText) { this.text = newText; }
     public void setEdited(boolean edited) { this.edited = edited; }
     public void setEditedAt(long editedAt) { this.editedAt = editedAt; }

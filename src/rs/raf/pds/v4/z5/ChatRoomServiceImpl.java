@@ -2,12 +2,12 @@ package rs.raf.pds.v4.z5;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentMap;
 
 import com.esotericsoftware.kryonet.Connection;
 
 import rs.raf.pds.v4.z5.messages.InfoMessage;
 import rs.raf.pds.v4.z5.messages.MessageRecord;
+import rs.raf.pds.v4.z5.messages.ReplyMeta;
 import rs.raf.pds.v4.z5.rpc.ChatRoomService;
 
 class ChatRoomServiceImpl implements ChatRoomService {
@@ -36,23 +36,25 @@ class ChatRoomServiceImpl implements ChatRoomService {
         Room r = server.rooms.get(room);
         if (r == null) {
             Connection c = server.userConnectionMap.get(username);
-            if (c != null) c.sendTCP(new InfoMessage("Room #" + room + " does not exist."));
+            if (c != null) c.sendTCP(new InfoMessage("Soba " + room + " ne postoji."));
             System.out.println("[RPC] joinRoom denied (no room) room=" + room + " user=" + username);
-            return null; 
+            return null;
         }
+        List<MessageRecord> out;
         synchronized (r) {
             if (r.isOwner(username) || r.isInvited(username) || r.isMember(username)) {
                 r.addMember(username);
-                List<MessageRecord> out = r.lastN(lastN); 
-                System.out.println("[RPC] joinRoom OK room=" + room + " user=" + username + " -> " + out.size());
-                return out; 
+                out = r.lastN(lastN);
             } else {
                 Connection c = server.userConnectionMap.get(username);
-                if (c != null) c.sendTCP(new InfoMessage("You are not invited to #" + room + ". Wait for an invite from the owner."));
+                if (c != null) c.sendTCP(new InfoMessage("Niste pozvani u sobu " + room + ". Čekajte poziv od vlasnika."));
                 System.out.println("[RPC] joinRoom denied (not invited) room=" + room + " user=" + username);
-                return null; 
+                return null;
             }
         }
+        refreshReplyExcerpts(out, r);
+        System.out.println("[RPC] joinRoom OK room=" + room + " user=" + username + " -> " + out.size());
+        return out;
     }
 
     @Override
@@ -63,6 +65,7 @@ class ChatRoomServiceImpl implements ChatRoomService {
             out = new ArrayList<>();
         } else {
             out = r.before(beforeMessageId, limit);
+            refreshReplyExcerpts(out, r);
         }
         System.out.println("[RPC] fetchBefore room=" + room + " before=" + beforeMessageId + " limit=" + limit + " -> " + out.size());
         return out;
@@ -75,12 +78,12 @@ class ChatRoomServiceImpl implements ChatRoomService {
         Room r = server.rooms.get(room);
         Connection inviterConn = server.userConnectionMap.get(inviter);
         if (r == null) {
-            if (inviterConn != null) inviterConn.sendTCP(new InfoMessage("Room #" + room + " does not exist."));
+            if (inviterConn != null) inviterConn.sendTCP(new InfoMessage("Soba " + room + "  ne postoji."));
             return;
         }
         synchronized (r) {
             if (!r.isOwner(inviter)) {
-                if (inviterConn != null) inviterConn.sendTCP(new InfoMessage("Only the room owner (" + r.owner + ") can invite users to #" + room + "."));
+                if (inviterConn != null) inviterConn.sendTCP(new InfoMessage("Samo vlasnik sobe (" + r.owner + ") može pozivati korisnike u sobu " + room + "."));
                 System.out.println("[RPC] invite denied (not owner) room=" + room + " inviter=" + inviter);
                 return;
             }
@@ -90,10 +93,37 @@ class ChatRoomServiceImpl implements ChatRoomService {
                 r.invite(uname);
                 Connection c = server.userConnectionMap.get(uname);
                 if (c != null && c.isConnected()) {
-                    c.sendTCP(new InfoMessage("Invite: user '" + inviter + "' invites you to join room #" + room + ". Use /room join " + room));
+                    c.sendTCP(new InfoMessage("Pozivnica: korisnik '" + inviter + "' vas poziva da se pridružite sobi " + room + ". Koristite room join " + room));
                 }
             }
-            if (inviterConn != null) inviterConn.sendTCP(new InfoMessage("Invites recorded for #" + room + "."));
+            if (inviterConn != null) inviterConn.sendTCP(new InfoMessage("Pozivnice zabeležene za sobu " + room + "."));
         }
+    }
+
+    private void refreshReplyExcerpts(List<MessageRecord> list, Room room) {
+        if (list == null || list.isEmpty() || room == null) return;
+        for (MessageRecord mr : list) {
+            ReplyMeta rm = mr.getReply();
+            if (rm == null) continue;
+            Long origId = rm.getReplyToMessageId();
+            if (origId == null) continue;
+
+            MessageRecord orig = room.findById(origId);
+            if (orig == null) continue;
+
+            String from = orig.getFrom();
+            String ex = sanitize(orig.getText());
+            if (ex.length() > 160) ex = ex.substring(0, 160) + "…";
+
+            rm.setOriginalFrom(from);
+            rm.setOriginalExcerpt(ex);
+        }
+    }
+
+    private String sanitize(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        t = t.replaceFirst("\\s*\\(edited\\)\\s*$", "").trim();
+        return t;
     }
 }

@@ -90,7 +90,7 @@ public class ChatClient implements Runnable {
 
             @Override
             public void disconnected(Connection connection) {
-                showMessage("Disconnected from server.");
+                showMessage("Prekinuta veza sa serverom.");
             }
         });
     }

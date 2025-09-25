@@ -24,7 +24,7 @@ class Room {
 
     synchronized void addMember(String username) {
         members.add(username);
-        invited.remove(username); 
+        invited.remove(username);
     }
 
     synchronized boolean isMember(String username) {
@@ -60,7 +60,7 @@ class Room {
         for (int i = history.size() - 1; i >= 0 && res.size() < limit; i--) {
             MessageRecord mr = history.get(i);
             if (mr.getId() < beforeId) {
-                res.add(0, mr); 
+                res.add(0, mr);
             }
         }
         return res;
@@ -70,7 +70,7 @@ class Room {
         for (MessageRecord mr : history) {
             if (mr.getId() == id) {
                 if (!username.equals(mr.getFrom())) {
-                    return null; 
+                    return null;
                 }
                 mr.setText(newText);
                 mr.setEdited(true);
@@ -78,6 +78,13 @@ class Room {
                 return mr;
             }
         }
-        return null; 
+        return null;
+    }
+
+    synchronized MessageRecord findById(long id) {
+        for (MessageRecord mr : history) {
+            if (mr.getId() == id) return mr;
+        }
+        return null;
     }
 }

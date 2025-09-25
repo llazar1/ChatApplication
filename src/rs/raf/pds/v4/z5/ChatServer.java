@@ -2,9 +2,9 @@ package rs.raf.pds.v4.z5;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -28,7 +28,6 @@ import rs.raf.pds.v4.z5.messages.RoomChatMessage;
 import rs.raf.pds.v4.z5.messages.WhoRequest;
 import rs.raf.pds.v4.z5.rpc.ChatRoomService;
 
-
 public class ChatServer implements Runnable {
 
     private volatile Thread thread = null;
@@ -37,8 +36,9 @@ public class ChatServer implements Runnable {
     final Server server;
     final int portNumber;
 
-    final ConcurrentMap<String, Connection> userConnectionMap = new ConcurrentHashMap<>();
-    final ConcurrentMap<Connection, String> connectionUserMap = new ConcurrentHashMap<>();
+    final ConcurrentMap<String, Connection> userConnectionMap = new ConcurrentHashMap<>(); 
+    final ConcurrentMap<Connection, String> connectionUserMap = new ConcurrentHashMap<>(); 
+    final ConcurrentMap<String, Connection> userIndexLower = new ConcurrentHashMap<>();
 
     final ConcurrentMap<String, Room> rooms = new ConcurrentHashMap<>();
     final ConcurrentMap<Connection, ObjectSpace> rmiSpaces = new ConcurrentHashMap<>();
@@ -77,8 +77,32 @@ public class ChatServer implements Runnable {
             public void received(Connection connection, Object object) {
                 if (object instanceof Login) {
                     Login login = (Login) object;
-                    newUserLogged(login, connection);
-                    connection.sendTCP(new InfoMessage("Hello " + login.getUserName()));
+                    String desired = login.getUserName() == null ? "" : login.getUserName().trim();
+                    if (desired.isEmpty()) {
+                        connection.sendTCP(new InfoMessage("Prijava odbijena: prazno korisničko ime."));
+                        connection.close();
+                        return;
+                    }
+                    String keyLower = desired.toLowerCase(Locale.ROOT);
+
+                    Connection prev = userIndexLower.putIfAbsent(keyLower, connection);
+                    if (prev != null && prev.isConnected()) {
+                        connection.sendTCP(new InfoMessage(
+                                "Prijava odbijena: korisničko ime '" + desired + "' je već u upotrebi. Izaberite drugo."));
+                        connection.close();
+                        return;
+                    }
+                    if (prev != null && !prev.isConnected()) {
+                        userIndexLower.replace(keyLower, prev, connection);
+                    }
+
+                    Login sanitized = new Login(desired);
+                    newUserLogged(sanitized, connection);
+                    connection.sendTCP(new InfoMessage("Zdravo " + desired));
+                    broadcastOnlineUsers();
+
+                    sendAllPublicHistory(connection);
+
                     return;
                 }
                 if (object instanceof ChatMessage) {
@@ -118,13 +142,37 @@ public class ChatServer implements Runnable {
                 String user = connectionUserMap.get(connection);
                 if (user != null) {
                     connectionUserMap.remove(connection);
-                    userConnectionMap.remove(user);
-                    showTextToAll(user + " has disconnected!", connection);
+                    Connection curr = userConnectionMap.get(user);
+                    if (curr == connection) {
+                        userConnectionMap.remove(user);
+                    }
+                    String keyLower = user.toLowerCase(Locale.ROOT);
+                    userIndexLower.compute(keyLower, (k, v) -> (v == connection ? null : v));
+
+                    showTextToAll(user + " se odjavio!", connection);
+                    broadcastOnlineUsers();
                 }
             }
         });
     }
-    
+
+    private void sendAllPublicHistory(Connection connection) {
+        try {
+            List<ChatMessage> all = new ArrayList<>(publicMessages.values());
+            all.sort(Comparator.comparing(ChatMessage::getId, Comparator.nullsLast(Long::compareTo)));
+
+            for (ChatMessage cm : all) {
+                if (cm != null) connection.sendTCP(cm);
+            }
+
+            for (ChatMessage cm : all) {
+                if (cm != null && cm.isEdited()) {
+                    connection.sendTCP(cm);
+                }
+            }
+        } catch (Exception ignore) {
+        }
+    }
 
     private void handlePublicChatMessage(Connection senderConn, ChatMessage incoming) {
         String from = connectionUserMap.get(senderConn);
@@ -156,14 +204,18 @@ public class ChatServer implements Runnable {
             senderConn.sendTCP(new InfoMessage("Private message error: missing recipient."));
             return;
         }
-        Connection target = userConnectionMap.get(to);
-        if (target == null || !target.isConnected()) {
-            senderConn.sendTCP(new InfoMessage("User '" + to + "' is not online."));
+
+        Connection target = userIndexLower.get(to.toLowerCase(Locale.ROOT));
+        String toCanonical = (target != null) ? connectionUserMap.get(target) : null;
+
+        if (target == null || !target.isConnected() || toCanonical == null) {
+            senderConn.sendTCP(new InfoMessage("Korisnik '" + to + "' nije online"));
             return;
         }
+
         long id = nextId.getAndIncrement();
 
-        PrivateMessage deliver = new PrivateMessage(from, to, pm.getTxt());
+        PrivateMessage deliver = new PrivateMessage(from, toCanonical, pm.getTxt());
         deliver.setId(id);
         deliver.setReply(pm.getReply());
         deliver.setEdited(false);
@@ -171,7 +223,7 @@ public class ChatServer implements Runnable {
 
         target.sendTCP(deliver);
 
-        PrivateMessage echo = new PrivateMessage(from, to, pm.getTxt());
+        PrivateMessage echo = new PrivateMessage(from, toCanonical, pm.getTxt());
         echo.setId(id);
         echo.setReply(pm.getReply());
         echo.setEdited(false);
@@ -181,12 +233,12 @@ public class ChatServer implements Runnable {
     private void handleMulticastMessage(Connection senderConn, MulticastMessage mm) {
         String from = connectionUserMap.get(senderConn);
         if (from == null) {
-            senderConn.sendTCP(new InfoMessage("You are not logged in."));
+            senderConn.sendTCP(new InfoMessage("Niste prijavljeni."));
             return;
         }
         List<String> toList = mm.getTo();
         if (toList == null || toList.isEmpty()) {
-            senderConn.sendTCP(new InfoMessage("Multicast error: empty recipients list."));
+            senderConn.sendTCP(new InfoMessage("Greška prilikom slanja multicast poruke: lista primalaca je prazna."));
             return;
         }
 
@@ -200,7 +252,7 @@ public class ChatServer implements Runnable {
         List<String> missing = new ArrayList<>();
         for (String u : toList) {
             String uname = (u != null && u.startsWith("@")) ? u.substring(1) : u;
-            Connection c = userConnectionMap.get(uname);
+            Connection c = userIndexLower.get(uname.toLowerCase(Locale.ROOT));
             if (c != null && c.isConnected()) {
                 c.sendTCP(stored);
             } else {
@@ -211,28 +263,28 @@ public class ChatServer implements Runnable {
         senderConn.sendTCP(stored);
 
         if (!missing.isEmpty()) {
-            senderConn.sendTCP(new InfoMessage("Users not online: " + String.join(", ", missing)));
+            senderConn.sendTCP(new InfoMessage("Korisnici nisu online: " + String.join(", ", missing)));
         }
     }
 
     private void handleRoomChatMessage(Connection senderConn, RoomChatMessage rcm) {
         String from = connectionUserMap.get(senderConn);
         if (from == null) {
-            senderConn.sendTCP(new InfoMessage("You are not logged in."));
+            senderConn.sendTCP(new InfoMessage("Niste prijavljeni."));
             return;
         }
         String roomName = rcm.getRoom();
         if (roomName == null || roomName.isEmpty()) {
-            senderConn.sendTCP(new InfoMessage("Room message error: missing room name."));
+            senderConn.sendTCP(new InfoMessage("Greška prilikom slanja poruke u sobu: nedostaje naziv sobe."));
             return;
         }
         Room room = rooms.get(roomName);
         if (room == null) {
-            senderConn.sendTCP(new InfoMessage("Room #" + roomName + " does not exist."));
+            senderConn.sendTCP(new InfoMessage("Soba " + roomName + " ne postoji."));
             return;
         }
         if (!room.isMember(from)) {
-            senderConn.sendTCP(new InfoMessage("You are not a member of #" + roomName + ". Use /room join " + roomName));
+            senderConn.sendTCP(new InfoMessage("Niste član sobe " + roomName + "."));
             return;
         }
         long id = nextId.getAndIncrement();
@@ -255,25 +307,25 @@ public class ChatServer implements Runnable {
     private void handleEditRoomRequest(Connection conn, EditRoomRequest req) {
         String editor = connectionUserMap.get(conn);
         if (editor == null) {
-            conn.sendTCP(new InfoMessage("Edit error: not logged in."));
+            conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste prijavljeni."));
             return;
         }
         if (req.getRoom() == null || req.getRoom().isEmpty()) {
-            conn.sendTCP(new InfoMessage("Edit error: missing room."));
+            conn.sendTCP(new InfoMessage("Greška prilikom izmene: nedostaje soba."));
             return;
         }
         Room room = rooms.get(req.getRoom());
         if (room == null) {
-            conn.sendTCP(new InfoMessage("Edit error: room #" + req.getRoom() + " does not exist."));
+            conn.sendTCP(new InfoMessage("Greška prilikom izmene: soba " + req.getRoom() + " ne postoji."));
             return;
         }
         if (!room.isMember(editor)) {
-            conn.sendTCP(new InfoMessage("Edit error: you are not a member of #" + req.getRoom() + "."));
+            conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste član sobe " + req.getRoom() + "."));
             return;
         }
         MessageRecord updated = room.editMessage(req.getMessageId(), editor, req.getNewText());
         if (updated == null) {
-            conn.sendTCP(new InfoMessage("Edit error: message not found or not owned by you."));
+            conn.sendTCP(new InfoMessage("Greška prilikom izmene: poruka nije vaša."));
             return;
         }
         RoomChatMessage editedOut = new RoomChatMessage(updated.getRoom(), updated.getFrom(), updated.getText());
@@ -292,18 +344,18 @@ public class ChatServer implements Runnable {
     private void handleGenericEdit(Connection conn, EditMessageRequest req) {
         String editor = connectionUserMap.get(conn);
         if (editor == null) {
-            conn.sendTCP(new InfoMessage("Edit error: not logged in."));
+            conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste prijavljeni."));
             return;
         }
         switch (req.getType()) {
             case PUBLIC: {
                 ChatMessage cm = publicMessages.get(req.getId());
                 if (cm == null) {
-                    conn.sendTCP(new InfoMessage("Edit error: public message not found."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: javna poruka nije pronađena."));
                     return;
                 }
                 if (!cm.getUser().equals(editor)) {
-                    conn.sendTCP(new InfoMessage("Edit error: not owner of this public message."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste vlasnik ove javne poruke."));
                     return;
                 }
                 cm.setTxt(req.getNewText());
@@ -316,17 +368,17 @@ public class ChatServer implements Runnable {
             case PM: {
                 PrivateMessage pm = privateMessages.get(req.getId());
                 if (pm == null) {
-                    conn.sendTCP(new InfoMessage("Edit error: private message not found."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: privatna poruka nije pronađena."));
                     return;
                 }
                 if (!pm.getFrom().equals(editor)) {
-                    conn.sendTCP(new InfoMessage("Edit error: not owner of this private message."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste vlasnik ove privatne poruke."));
                     return;
                 }
                 pm.setTxt(req.getNewText());
                 pm.setEdited(true);
-                Connection toConn = userConnectionMap.get(pm.getTo());
-                Connection fromConn = userConnectionMap.get(pm.getFrom());
+                Connection toConn = userIndexLower.get(pm.getTo().toLowerCase(Locale.ROOT));
+                Connection fromConn = userIndexLower.get(pm.getFrom().toLowerCase(Locale.ROOT));
                 if (toConn != null && toConn.isConnected()) toConn.sendTCP(pm);
                 if (fromConn != null && fromConn.isConnected()) fromConn.sendTCP(pm);
                 break;
@@ -334,17 +386,17 @@ public class ChatServer implements Runnable {
             case MC: {
                 MulticastMessage mm = multicastMessages.get(req.getId());
                 if (mm == null) {
-                    conn.sendTCP(new InfoMessage("Edit error: multicast message not found."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: multicast poruka nije pronađena."));
                     return;
                 }
                 if (!mm.getFrom().equals(editor)) {
-                    conn.sendTCP(new InfoMessage("Edit error: not owner of this multicast message."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste vlasnik ove multicast poruke."));
                     return;
                 }
 
                 String targetUser = req.getOtherUser();
                 if (targetUser != null && !targetUser.trim().isEmpty()) {
-                    java.util.List<String> single = new java.util.ArrayList<>();
+                    List<String> single = new ArrayList<>();
                     single.add(targetUser);
 
                     MulticastMessage copy = new MulticastMessage(mm.getFrom(), single, req.getNewText());
@@ -352,8 +404,8 @@ public class ChatServer implements Runnable {
                     copy.setReply(mm.getReply());
                     copy.setEdited(true);
 
-                    Connection targetConn = userConnectionMap.get(targetUser);
-                    Connection fromConn = userConnectionMap.get(mm.getFrom());
+                    Connection targetConn = userIndexLower.get(targetUser.toLowerCase(Locale.ROOT));
+                    Connection fromConn = userIndexLower.get(mm.getFrom().toLowerCase(Locale.ROOT));
 
                     if (targetConn != null && targetConn.isConnected()) targetConn.sendTCP(copy);
                     if (fromConn != null && fromConn.isConnected()) fromConn.sendTCP(copy);
@@ -364,7 +416,8 @@ public class ChatServer implements Runnable {
                     java.util.Set<String> targets = new java.util.HashSet<>(mm.getTo());
                     targets.add(mm.getFrom());
                     for (String u : targets) {
-                        Connection c2 = userConnectionMap.get(u);
+                        String uname = (u != null && u.startsWith("@")) ? u.substring(1) : u;
+                        Connection c2 = userIndexLower.get(uname.toLowerCase(Locale.ROOT));
                         if (c2 != null && c2.isConnected()) c2.sendTCP(mm);
                     }
                 }
@@ -373,21 +426,21 @@ public class ChatServer implements Runnable {
             case ROOM: {
                 String roomName = req.getRoom();
                 if (roomName == null || roomName.isEmpty()) {
-                    conn.sendTCP(new InfoMessage("Edit error: missing room."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: nedostaje soba."));
                     return;
                 }
                 Room room = rooms.get(roomName);
                 if (room == null) {
-                    conn.sendTCP(new InfoMessage("Edit error: room #" + roomName + " does not exist."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: soba" + roomName + " ne postoji."));
                     return;
                 }
                 if (!room.isMember(editor)) {
-                    conn.sendTCP(new InfoMessage("Edit error: not member of #" + roomName));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: niste član sobe" + roomName));
                     return;
                 }
                 MessageRecord rec = room.editMessage(req.getId(), editor, req.getNewText());
                 if (rec == null) {
-                    conn.sendTCP(new InfoMessage("Edit error: message not found or not owned by you."));
+                    conn.sendTCP(new InfoMessage("Greška prilikom izmene: poruka nije pronađena ili nije vaša."));
                     return;
                 }
                 RoomChatMessage editedOut = new RoomChatMessage(rec.getRoom(), rec.getFrom(), rec.getText());
@@ -404,15 +457,15 @@ public class ChatServer implements Runnable {
         }
     }
 
-
     String[] getAllUsers() {
         return userConnectionMap.keySet().toArray(new String[0]);
     }
 
     void newUserLogged(Login loginMessage, Connection conn) {
-        userConnectionMap.put(loginMessage.getUserName(), conn);
-        connectionUserMap.put(conn, loginMessage.getUserName());
-        showTextToAll("User " + loginMessage.getUserName() + " has connected!", conn);
+        String user = loginMessage.getUserName();
+        userConnectionMap.put(user, conn);
+        connectionUserMap.put(conn, user);
+        showTextToAll("Korisnik " + user + " je povezan!", conn);
     }
 
     private void showTextToAll(String txt, Connection exception) {
@@ -420,6 +473,14 @@ public class ChatServer implements Runnable {
         for (Connection conn : userConnectionMap.values()) {
             if (conn.isConnected() && conn != exception)
                 conn.sendTCP(new InfoMessage(txt));
+        }
+    }
+
+    private void broadcastOnlineUsers() {
+        String[] users = userConnectionMap.keySet().toArray(new String[0]);
+        ListUsers lu = new ListUsers(users);
+        for (Connection c : server.getConnections()) {
+            if (c != null && c.isConnected()) c.sendTCP(lu);
         }
     }
 
