@@ -7,13 +7,14 @@ Ovaj projekat je jednostavna (ali proširiva) mrežna chat aplikacija zasnovana 
 ### 1. Pokretanje servera
 
 ```bash
-java -cp "bin;lib\kryonet-2.21-all.jar" rs.raf.pds.v4.z5.ChatClientGUI
+java -cp "bin;lib\kryonet-2.21-all.jar" rs.raf.pds.v4.z5.ChatServer 54555
 ```
 
 ### 2. Pokretanje klijentske GUI aplikacije
 
 ```bash
-java -cp "bin:lib/kryonet-2.21-all.jar" rs.raf.pds.v4.z5.ChatClientGUI
+java -cp "bin;lib/kryonet-2.21-all.jar" rs.raf.pds.v4.z5.ChatClientGUI
+
 ```
 
 ## Funkcionalnosti desktop (Swing) aplikacije
